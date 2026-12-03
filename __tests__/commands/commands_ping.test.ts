@@ -1,13 +1,23 @@
 import { jest } from '@jest/globals';
 
 describe('ping command', () => {
+	const previousClientId = process.env.TWITCH_CLIENT_ID;
+
 	beforeEach(() => {
 		jest.resetModules();
 		jest.clearAllMocks();
 	});
 
+	afterEach(() => {
+		jest.restoreAllMocks();
+		if (previousClientId === undefined) Reflect.deleteProperty(process.env, 'TWITCH_CLIENT_ID');
+		else process.env.TWITCH_CLIENT_ID = previousClientId;
+	});
+
 	test('!ping returns uptime and twitch ping', async () => {
 		const say = jest.fn();
+		process.env.TWITCH_CLIENT_ID = 'client-id';
+		jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null));
 
 		// mock chat client
 		jest.doMock('../../src/chat', () => ({ getChatClient: async () => ({ say }) }));
@@ -22,7 +32,7 @@ describe('ping command', () => {
 			}),
 		}));
 
-		// mock TokenModel and axios used by checkTwitchApiPing
+		// Mock the Twitch token lookup and Discord reachability request.
 		jest.doMock('../../src/database/models/tokenModel', () => ({ TokenModel: { findOne: (jest.fn() as any).mockResolvedValue({ access_token: 'token' }) } }));
 		jest.doMock('axios', () => ({ get: (jest.fn() as any).mockResolvedValue({}), defaults: {} }));
 
@@ -66,6 +76,8 @@ describe('ping command', () => {
 
 	test('!ping status returns status string', async () => {
 		const say = jest.fn();
+		process.env.TWITCH_CLIENT_ID = 'client-id';
+		jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null));
 		jest.doMock('../../src/chat', () => ({ getChatClient: async () => ({ say }) }));
 
 		jest.doMock('../../src/util/constants', () => ({ broadcasterInfo: [{ id: 'b1' }] }));

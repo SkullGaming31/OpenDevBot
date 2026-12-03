@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import { LurkMessageModel } from '../../database/models/LurkModel';
 import { Command } from '../../interfaces/Command';

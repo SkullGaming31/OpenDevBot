@@ -1,7 +1,8 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
 
@@ -42,7 +43,8 @@ const transfer: Command = {
 			// Use balanceAdapter.transfer which handles atomicity and mirroring
 			try {
 				await balanceAdapter.transfer(sender.toLowerCase(), recipient.replace(/^@/, '').toLowerCase(), parsedAmount);
-				await chatClient.say(channel, `@${user}, you have transferred ${parsedAmount} gold to ${recipient.replace(/^@/, '')}.`);
+				const currencyName = await getEconomyCurrencyName();
+				await chatClient.say(channel, `@${user}, you have transferred ${parsedAmount} ${currencyName} to ${recipient.replace(/^@/, '')}.`);
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
 				await chatClient.say(channel, `@${user}, transfer failed: ${message}`);

@@ -1,7 +1,7 @@
 import { Command } from '../interfaces/Command';
 
 // A minimal shape for a channel editor object. Adjust as needed if you want
-// more properties from the Twurple types (e.g. HelixUser).
+// more properties from the app-owned Twitch types (e.g. TwitchUser).
 export type ChannelEditor = {
 	userId?: string;
 	userName?: string;

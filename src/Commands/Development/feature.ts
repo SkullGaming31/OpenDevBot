@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { EmbedBuilder, WebhookClient } from 'discord.js';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';

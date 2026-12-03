@@ -1,14 +1,15 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'node:crypto';
 import { getChatClient } from '../../chat';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
 
 
 const gamble: Command = {
 	name: 'gamble',
-	description: 'Gamble your coins and have a chance to win more',
+	description: 'Gamble your balance and have a chance to win more',
 	usage: '!gamble <amount>',
 	/**
 	 * Executes the gamble command.
@@ -77,16 +78,20 @@ const gamble: Command = {
 
 			// Attempt to debit the wager from the user's wallet first
 			const debited = await balanceAdapter.debitWallet(userKey, amount, msg.userInfo.userName, msg.channelId);
-			if (!debited) return chatClient.say(channel, 'You do not have enough coins to gamble.');
+			if (!debited) {
+				const currencyName = await getEconomyCurrencyName();
+				return chatClient.say(channel, `You do not have enough ${currencyName} to gamble.`);
+			}
 
 			// Perform the gambling logic
 			const isWin = randomInt(1, 11) <= 3; // 30% chance of winning
+			const currencyName = await getEconomyCurrencyName();
 			if (isWin) {
 				const winnings = amount * 2; // net profit equals winnings - stake; we'll credit the winnings
 				await balanceAdapter.creditWallet(userKey, winnings, msg.userInfo.userName, msg.channelId);
-				await chatClient.say(channel, `Congratulations ${user}! You won ${winnings} coins.`);
+				await chatClient.say(channel, `Congratulations ${user}! You won ${winnings} ${currencyName}.`);
 			} else {
-				await chatClient.say(channel, `${user}, better luck next time! You lost ${amount} coins.`);
+				await chatClient.say(channel, `${user}, better luck next time! You lost ${amount} ${currencyName}.`);
 				// losing path: stake was already debited, nothing more to do
 			}
 		} catch (error) {

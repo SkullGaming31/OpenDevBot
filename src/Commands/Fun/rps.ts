@@ -1,7 +1,8 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 const CHOICES = ['rock', 'paper', 'scissors'];
 
@@ -46,14 +47,15 @@ const rockPaperScissors: Command = {
 
 			const botChoice = CHOICES[Math.floor(Math.random() * CHOICES.length)];
 			const result = determineWinner(userChoice, botChoice);
+			const currencyName = await getEconomyCurrencyName();
 
 			if (result.startsWith('You win')) {
 				const winnings = Math.floor(betAmount * 1.5);
 				await (await import('../../services/balanceAdapter')).creditWallet(userKey, winnings, userName, undefined);
-				await chatClient.say(channelName, `${userName}, you chose ${userChoice}, I chose ${botChoice}. ${result} You won ${winnings} coins.`);
+				await chatClient.say(channelName, `${userName}, you chose ${userChoice}, I chose ${botChoice}. ${result} You won ${winnings} ${currencyName}.`);
 			} else if (result.startsWith('You lose')) {
 				// bet was already debited
-				await chatClient.say(channelName, `${userName}, you chose ${userChoice}, I chose ${botChoice}. ${result} You lost ${betAmount} coins.`);
+				await chatClient.say(channelName, `${userName}, you chose ${userChoice}, I chose ${botChoice}. ${result} You lost ${betAmount} ${currencyName}.`);
 			} else {
 				// tie — refund the bet
 				await (await import('../../services/balanceAdapter')).creditWallet(userKey, betAmount, userName, undefined);

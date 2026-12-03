@@ -1,8 +1,5 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { ChatClient } from '@twurple/chat';
-import { ChatMessage } from '@twurple/chat/lib';
-
-import { UserIdResolvable, UserNameResolvable } from '@twurple/api/lib';
+import { TwitchChatClient } from './twitch/chatClient';
+import type { ChatMessage, TwitchChatClient as ChatClient, UserIdResolvable, UserNameResolvable } from './twitch/types';
 import fs from 'fs';
 import path from 'path';
 import { getUserApi } from './api/userApiClient';
@@ -170,10 +167,9 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 						logger.error('Error during crediting chatter', e as Error);
 					}
 				}
-				// Pagination: Twurple may provide cursors differently; break when fewer than limit
+				// Stop when the current page is shorter than the requested limit.
 				if (!resp || !resp.data || resp.data.length < 100) break;
-				// If Twurple returns pagination cursor in resp.pagination?.cursor use it (best-effort)
-				after = (resp as any).pagination?.cursor;
+				after = resp.pagination?.cursor;
 				if (!after) break;
 			}
 			/* eslint-enable no-constant-condition */
@@ -454,33 +450,13 @@ let socialIntervalId: NodeJS.Timeout | null = null;
 export async function getChatClient(): Promise<ChatClient> {
 	const userApiClient = await getUserApi();
 	if (!chatClientInstance) {
-		// Use the chat-specific provider so the ChatClient connects using the bot account
+		// Use the chat-specific token manager so IRC connects using the bot account.
 		const authProvider = await getChatAuthProvider();
-
-		try {
-			const inspect = authProvider as unknown as Record<string, unknown>;
-			const intentMap = inspect._intentToUserId;
-			if (intentMap instanceof Map) {
-				logger.debug('Chat provider intentToUserId has chat ->', (intentMap as Map<string, unknown>).get('chat'));
-			} else if (intentMap && typeof intentMap === 'object') {
-				logger.debug('Chat provider intentToUserId has chat ->', (intentMap as Record<string, unknown>)['chat']);
-			}
-		} catch (e) {
-			logger.error('Error inspecting authProvider internals:', e);
-			// ignore
-		}
 
 		// Fetch usernames from the database
 		const usernames = await getUsernamesFromDatabase();
 
-		chatClientInstance = new ChatClient({
-			authProvider,
-			botLevel: 'none',
-			rejoinChannelsOnReconnect: true,
-			channels: [], // Initialize with an empty array
-			logger: { minLevel: 'ERROR' },
-			requestMembershipEvents: true,
-		});
+		chatClientInstance = new TwitchChatClient(authProvider, []);
 
 		chatClientInstance.onJoin(async (channel: string, user: string) => {
 			try {
@@ -530,8 +506,8 @@ export async function getChatClient(): Promise<ChatClient> {
 						try {
 							// Update or create user record in the database for the current channel
 							const filter: Partial<IUser> = { id: userId.id, channelId };
-							const update = { $set: { watchTime: totalWatchTime } } as any;
-							const options = { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true } as any;
+							const update = { $set: { watchTime: totalWatchTime } };
+							const options = { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true };
 
 							await UserModel.findOneAndUpdate(filter, update, options);
 
@@ -644,16 +620,19 @@ export async function getChatClient(): Promise<ChatClient> {
 			if (username.toLowerCase() === 'opendevbot') {
 				continue;
 			}
+			const normalizedUsername = username.trim().replace(/^#/, '').toLowerCase();
+			joinedChannels.add(normalizedUsername);
 			setTimeout(() => {
-				if (!clientRef) return;
-				void (clientRef.join(username) as Promise<unknown>).catch((e) => { logger.debug('clientRef.join failed', e); });
-				// update in-memory joinedChannels cache (best-effort)
-				try { joinedChannels.add(username); } catch (e) { logger.debug('joinedChannels.add failed', e); }
+				if (!clientRef || !joinedChannels.has(normalizedUsername)) return;
+				void (clientRef.join(username) as Promise<unknown>).catch((e) => {
+					joinedChannels.delete(normalizedUsername);
+					logger.debug('clientRef.join failed', e);
+				});
 				if (process.env.ENVIRONMENT === 'dev') {
 					logger.info(`Joined channel: ${username}`);
 				} else { return; }
 			}, 2000);
-			if (clientRef && typeof (clientRef as any).reconnect === 'function') (clientRef as any).reconnect();
+			if (clientRef) clientRef.reconnect();
 		}
 		logger.info('ChatClient instance initialized and connected.');
 	}
@@ -766,13 +745,8 @@ export async function shutdownChat(): Promise<void> {
 		// periodicSocialTimerStarted = false;
 
 		if (chatClientInstance) {
-			// Twurple ChatClient exposes disconnect/quit depending on version — try both
 			try {
-				if (typeof (chatClientInstance as any).disconnect === 'function') {
-					await (chatClientInstance as any).disconnect();
-				} else if (typeof (chatClientInstance as any).quit === 'function') {
-					await (chatClientInstance as any).quit();
-				}
+				await chatClientInstance.disconnect();
 			} catch (e) {
 				logger.error('Error disconnecting chat client during shutdown', e as Error);
 			}

@@ -1,8 +1,9 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'node:crypto';
 import { getChatClient } from '../../chat';
 import { IUser, UserModel } from '../../database/models/userModel';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
 
@@ -81,6 +82,7 @@ const robber: Command = {
 		if (!robberyTarget) {
 			return chatClient.say(channel, `Please specify a robbery target. Usage: ${robber.usage}`);
 		}
+		const currencyName = await getEconomyCurrencyName();
 
 		// Perform the robbery based on the target
 		// const hasValidtarget = false;
@@ -119,8 +121,8 @@ const robber: Command = {
 				}
 
 				// Announce stolen items and their value
-				const formattedItems = stolenItems.map(item => `${item} (${houseItems[item]} coins)`);
-				await chatClient.say(channel, `You stole ${formattedItems.join(', ')} from the house, totaling ${totalStolenValue} coins!`);
+				const formattedItems = stolenItems.map(item => `${item} (${houseItems[item]} ${currencyName})`);
+				await chatClient.say(channel, `You stole ${formattedItems.join(', ')} from the house, totaling ${totalStolenValue} ${currencyName}!`);
 
 				robberyAmount = totalStolenValue;
 				break;
@@ -200,7 +202,7 @@ const robber: Command = {
 					// For demonstration purposes, let's just print the amount and stolen items
 					// Credit looter via adapter
 					await balanceAdapter.creditWallet(msg.userInfo.userId ?? msg.userInfo.userName, robberyAmount, msg.userInfo.userName, msg.channelId);
-					await chatClient.say(channel, `You successfully robbed ${botUserName} and gained ${robberyAmount} coins.`);
+					await chatClient.say(channel, `You successfully robbed ${botUserName} and gained ${robberyAmount} ${currencyName}.`);
 					logger.debug('Robbery: success', { botUserName, robberyAmount });
 				} else {
 					// Define an array of funny failure messages
@@ -268,7 +270,7 @@ const robber: Command = {
 						const stolenItemsList = stolenItems.join(', ');
 						// Credit the looter via adapter rather than mutating the UserModel directly
 						await balanceAdapter.creditWallet(msg.userInfo.userId ?? msg.userInfo.userName, stolenValue, msg.userInfo.userName, msg.channelId);
-						await chatClient.say(channel, `You stole ${stolenItemsList} totaling ${stolenValue} coins!`);
+						await chatClient.say(channel, `You stole ${stolenItemsList} totaling ${stolenValue} ${currencyName}!`);
 					}
 				} catch (error) {
 					logger.error(error);

@@ -26,6 +26,7 @@ describe('gamble command', () => {
 		const say = jest.fn();
 		jest.doMock('../../src/chat', () => ({ getChatClient: async () => ({ say }) }));
 		jest.doMock('../../src/services/balanceAdapter', () => ({ getOrCreate: (jest.fn() as any).mockResolvedValue({ userId: 'u1', balance: 10 }), debitWallet: (jest.fn() as any).mockResolvedValue(false) }));
+		jest.doMock('../../src/services/economyCurrency', () => ({ getEconomyCurrencyName: async () => 'stars' }));
 		jest.doMock('node:crypto', () => ({ randomInt: (jest.fn() as any) }));
 
 		const cmd = await import('../../src/Commands/Fun/gamble');
@@ -34,7 +35,7 @@ describe('gamble command', () => {
 		await cmd.default.execute('#chan', 'User', ['5'], '', msg);
 		expect(say).toHaveBeenCalled();
 		const called = say.mock.calls[0][1];
-		expect(called).toMatch(/do not have enough/i);
+		expect(called).toMatch(/do not have enough stars/i);
 	});
 
 	test('win path credits winnings and announces', async () => {

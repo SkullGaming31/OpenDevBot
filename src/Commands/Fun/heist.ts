@@ -1,4 +1,4 @@
-import { ChatClient, ChatMessage } from '@twurple/chat/lib';
+import type { TwitchChatClient as ChatClient, ChatMessage } from '../../twitch/types';
 import { randomInt } from 'crypto';
 import fs from 'fs';
 import path from 'path';

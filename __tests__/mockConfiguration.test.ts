@@ -1,12 +1,6 @@
-import { ChatClient } from '@twurple/chat';
 import logger from '../src/util/logger';
 
 describe('shared test mocks', () => {
-	it('maps Twurple chat to the root mock', () => {
-		const mock = jest.requireActual<typeof import('../__mock__/@twurple_chat')>('../__mock__/@twurple_chat');
-		expect(ChatClient).toBe(mock.ChatClient);
-	});
-
 	it('keeps the logger auto-mocked after modules are reset', () => {
 		expect(jest.isMockFunction(logger.info)).toBe(true);
 		jest.resetModules();

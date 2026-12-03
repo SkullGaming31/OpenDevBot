@@ -1,5 +1,5 @@
-import type { UserIdResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat';
+import type { UserIdResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import logger from '../../util/logger';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
@@ -7,10 +7,11 @@ import { withdraw } from '../../services/economyService';
 import { Command } from '../../interfaces/Command';
 import { CommandUsageWebhookTOKEN, broadcasterInfo, commandUsageWebhookID } from '../../util/constants';
 import { EmbedBuilder, WebhookClient } from 'discord.js';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 const removepoints: Command = {
 	name: 'removepoints',
-	description: 'Remove points from a viewer',
+	description: 'Remove currency from a viewer',
 	usage: '!removepoints <user> <amount>',
 	/**
 	 * Execute the removepoints command to subtract points from a user's balance.
@@ -66,6 +67,7 @@ const removepoints: Command = {
 				targetUser = targetUser.substring(1);
 			}
 
+			const currencyName = await getEconomyCurrencyName();
 			try {
 				const acct = await withdraw(userSearch.id, amountToRemove, { admin: { id: msg.userInfo.userId, name: msg.userInfo.displayName }, channel });
 				// acct is returned when successful
@@ -89,15 +91,15 @@ const removepoints: Command = {
 						{ name: 'Amount Removed', value: `${amountToRemove}`, inline: false },
 						{ name: 'New Balance', value: `${newBalance}`, inline: true },
 					])
-					.setFooter({ text: `${msg.userInfo.displayName} just removed ${amountToRemove} points from ${targetUser} in ${channel}'s Twitch channel` })
+					.setFooter({ text: `${msg.userInfo.displayName} just removed ${amountToRemove} ${currencyName} from ${targetUser} in ${channel}'s Twitch channel` })
 					.setTimestamp();
 
-				await chatClient.say(channel, `Removed ${amountToRemove} points from ${targetUser}. New balance: ${newBalance}`);
+				await chatClient.say(channel, `Removed ${amountToRemove} ${currencyName} from ${targetUser}. New balance: ${newBalance}`);
 				await commandUsage.send({ embeds: [removePointsEmbed] });
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
 				if (message.includes('Insufficient')) {
-					await chatClient.say(channel, 'Cannot remove more points than the user has.');
+					await chatClient.say(channel, `Cannot remove more ${currencyName} than the user has.`);
 				} else {
 					logger.error('Error removing points:', err);
 					await chatClient.say(channel, 'An error occurred while processing your request');

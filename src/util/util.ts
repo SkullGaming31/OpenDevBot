@@ -13,6 +13,7 @@ export async function sleep(ms: number): Promise<void> {
 export const limiter = rateLimit({
 	windowMs: 15 * 60 * 1000,
 	max: 100,
+	skip: req => req.path === '/api/v1/admin/status',
 	message: 'To many requests, Please try again later',
 	standardHeaders: true,
 	legacyHeaders: false

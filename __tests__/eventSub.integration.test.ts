@@ -40,7 +40,7 @@ describe('EventSub integration-style backoff and resubscribe', () => {
 			_triggerCreateFailure(err: any) { return this.handlers.createFail?.(err); }
 			_triggerCreateSuccess() { return this.handlers.createSuccess?.(); }
 		}
-		jest.doMock('@twurple/eventsub-ws', () => ({ EventSubWsListener: MockEventSubWsListener }));
+		jest.doMock('../src/twitch/eventSubClient', () => ({ TwitchEventSubClient: MockEventSubWsListener }));
 
 		const mod = await import('../src/EventSubEvents');
 		const { getEventSubs } = mod;

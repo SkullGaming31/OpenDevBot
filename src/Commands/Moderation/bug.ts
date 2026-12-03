@@ -1,5 +1,5 @@
-import type { UserIdResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { UserIdResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import axios from 'axios';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
@@ -21,7 +21,7 @@ const bug: Command = {
 	 * @param user - The user who sent the command
 	 * @param args - The arguments provided with the command
 	 * @param text - The full text of the command
-	 * @param msg - The message object from twurple
+	 * @param msg - The normalized Twitch chat message
 	 */
 	execute: async (channel: string, user: string, args: string[], text: string, msg: ChatMessage) => {
 		void user; void text;

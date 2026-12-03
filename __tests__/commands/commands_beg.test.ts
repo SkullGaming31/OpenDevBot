@@ -58,10 +58,10 @@ describe('beg command', () => {
 		const bal = await import('../../src/services/balanceAdapter');
 		expect((bal as any).creditWallet).toHaveBeenCalled();
 		expect(say).toHaveBeenCalled();
-		const found = say.mock.calls.find((c: any[]) => /Gold/.test(String(c[1])));
+		const found = say.mock.calls.find((c: any[]) => /points/i.test(String(c[1])));
 		expect(found).toBeDefined();
 		const announced = String(found ? found[1] : '');
-		expect(announced).toMatch(/Gold/);
+		expect(announced).toMatch(/points/i);
 	});
 
 	test('failed beg announces failure and does not credit', async () => {

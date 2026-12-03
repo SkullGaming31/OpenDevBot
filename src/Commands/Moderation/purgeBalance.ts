@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import BankAccount from '../../database/models/bankAccount';
 import TransactionLog from '../../database/models/transactionLog';

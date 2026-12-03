@@ -1,50 +1,52 @@
 # QA Report
 
-**Date:** 2026-11-09
+**Latest run:** 2026-12-02 (local date)
 
-**Scope:** Project-wide QA, including automated tests, standalone admin access, a Windows application smoke test, and an authorized live Discord notification.
+## Corrective live application QA
 
-## Finding
+This section records an actual Electron application launch. It supersedes any implication from prior isolated smoke tests that the bot itself had been run.
 
-### High: Standalone admin endpoints can be accessed without authentication — Resolved
+### Scope and checks
 
-When `ADMIN_API_TOKEN` is unset, the standalone server can bind to all interfaces while the admin middleware permits requests without a token. The QA agent reproduced this with an isolated server: an unauthenticated `GET /api/v1/admin/status` returned **200**. With a dummy admin token configured, the same request returned **401**.
-
-The middleware also protects state-changing admin endpoints. Remote reachability depends on the network and firewall configuration and was not tested.
-
-- **Expected:** Token-free admin access is limited to the local Electron context, or the standalone server requires authentication.
-- **References:** `src/index.ts:149`, `src/util/createApp.ts:90`
-- **Fix:** Standalone admin endpoints now return 503 when no admin token is configured. Electron uses a private, randomly generated session token when no persistent token is configured; the local proxy supplies it without exposing it to the renderer.
-- **Status:** Resolved and verified locally.
-
-## Post-fix verification
-
-| Check | Command or setup | Result |
+| Check | Command/action | Result |
 |---|---|---|
-| Full Jest suite | `npm test -- --runInBand --silent` | **PASS** — 84 suites, 343 tests. |
-| TypeScript | `npm run typecheck` | **PASS**. |
-| Admin security lint | `npx eslint src\util\createApp.ts electron\main.ts electron\adminProxy.ts` | **PASS**. |
-| Windows release | Isolated Electron build, release-contents check and unpacked-app smoke test | **PASS** — unauthenticated admin access returned 401, while the dashboard proxy accessed the admin page using the private session token. |
+| Launch application | `npm run electron:dev` | **PASS** — Electron TypeScript build completed, and the Electron application started with its dashboard window. |
+| Renderer/backend readiness | Confirmed the live window title `OpenDevBot — Control Room`; `GET http://127.0.0.1:3001/` | **PASS** — HTTP 200; page title `OpenDevBot — Admin`. Runtime logs confirmed the bot API was listening on port 3001. |
+| Database and bootstrap | Inspected actual app startup logs | **PASS** — SQLite connected, Error Handler initialized, EventSub and chat initialization completed. Injury cleanup reported 0 matched and 0 modified records. |
+| Authenticated runtime status | `GET /api/v1/admin/status` through the live local API, with the configured admin credential kept in process memory | **PASS** — HTTP 200; `dbConnected=true`, `chatConnected=true`. No credential was printed. |
+| Chat status | Observed live status endpoint and TCP connection to Twitch IRC TLS port 6697; `GET /api/v1/chat/channels` | **PASS** — status reported connected; the API returned one joined/configured channel (name omitted). No chat message, command, join, or moderation action was issued. |
+| EventSub status | Actual app logs and read-only `GET /api/v1/admin/eventsubs` | **PASS** — authenticated EventSub WebSocket session established; socket connected; 15 subscription-create success records were logged for this session. The admin endpoint returned 45 persisted subscription records plus one retry record. |
+| Resource cleanup | After app shutdown, performed a read-only Twitch EventSub listing for only the 15 IDs logged as created during this run | **PASS** — none remained remotely; no pre-existing remote subscription was deleted. Removed only the matching 15 local EventSub records created by this run; 30 other local subscription records remained. No other database rows were targeted. |
+| Runtime logs | Reviewed current-run console and persistent application/error logs, filtering credential-like content | **PASS** — startup/readiness and EventSub evidence above; no current-run error-log entries observed. |
+| Clean stop | Closed the OpenDevBot window with Alt+F4; checked Electron processes and port 3001 | **PASS** — no Electron processes remained and port 3001 was no longer listening. |
 
-## Checks and results
+The app used the existing Electron user-data profile and its stored Twitch token records. No token, secret, or other credential value was printed, copied into the report, or rotated. The application itself created 15 EventSub subscriptions while establishing its new WebSocket session; after shutdown Twitch no longer listed those IDs. Cleanup was limited to those current-run local records. Existing subscriptions/data were retained. No test chat message or event-triggering action was sent.
 
-| Check | Command or setup | Result |
-|---|---|---|
-| Full Jest suite | `node ./node_modules/jest/bin/jest.js --runInBand --silent --coverage=false` from an isolated project copy | **PASS** — 82 suites, 334 tests. |
-| TypeScript | `npm run typecheck` | **PASS**. |
-| Electron TypeScript | `node ./node_modules/typescript/bin/tsc -p electron/tsconfig.json --noEmit` | **PASS**. |
-| Release contents | `node scripts/check-release-contents.js` | **PASS**. |
-| Windows application | Existing packaged app run from a temporary copy with an isolated profile | **PASS** — SQLite health, dashboard and logs rendering, and admin assets. Launch from the original directory was blocked by its Windows ACL. |
-| Discord webhook | One authorized test notification through the application's webhook queue with in-memory SQLite | **PASS**. |
-| Standalone admin authentication | Isolated server tested with and without a dummy admin token | **FINDING** — unauthenticated access was allowed when the token was unset. |
+### Findings
 
-## Limitations
+**No reproducible application defects found during this bounded live run.**
 
-- Live Twitch and EventSub flows were not started; credential refresh or subscription creation could exceed the authorized actions. No Twitch traffic was sent.
-- The packaged artifact was not rebuilt for this QA run and predates the current EventSub changes.
-- UI coverage was partial. Live integrations and all project behaviors were not exhaustively tested.
-- `.env` was not modified. The existing database and pre-existing source changes were preserved.
+### Limitations
+
+- Chat connectivity was confirmed by the application's authenticated runtime status (`chatConnected=true`) and an established IRC TLS socket. No chat message was sent.
+- EventSub session/subscription startup was exercised, but no real incoming Twitch event was generated.
+- Discord was not exercised in this corrective run.
+- This was a bounded startup/status check, not a full command, moderation, or event-delivery regression test.
+
+## Historical checks from the prior report (isolated/project-level; not live-app evidence)
+
+These are retained for context and were **not rerun** as part of the corrective live QA. In particular, the prior report's token-store observation came from its isolated/repository-local check and did not describe the Electron user-data database used by the application during this run.
+
+| Prior check | Prior result |
+|---|---|
+| `npm test -- --runInBand --silent` | PASS — 86 suites, 361 tests. |
+| `npm run typecheck`, `npm run build`, `npx tsc -p electron/tsconfig.json --noEmit` | PASS. |
+| `npx eslint src --no-fix` | PASS with one warning at `src/twitch/chatClient.ts:222`; no lint errors. |
+| `node scripts/check-release-contents.js` | PASS. |
+| Standalone Twitch EventSub WebSocket smoke test | Session welcome received; no subscriptions registered. This was not an application run. |
+| Standalone unauthenticated Twitch Helix request | HTTP 401; did not test the app's stored token. |
+| Standalone Discord webhook smoke test | One temporary message sent and deleted. This was not an application run and Discord was not contacted in the corrective run. |
 
 ## Conclusion
 
-The standalone admin authentication finding is fixed and verified locally. The earlier automated checks, existing packaged-app smoke test, and authorized Discord delivery also passed.
+The requested live Electron run succeeded: the desktop dashboard, backend, database, authenticated Twitch chat status, and EventSub session reached ready states. The app was cleanly stopped. The report distinguishes this runtime evidence from the earlier isolated checks, and cleanup affected only resources created during this run.

@@ -12,6 +12,8 @@ describe('createApp additional branches', () => {
     process.env.ADMIN_API_TOKEN = 'admintoken';
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
   it('GET /api/v1/chat/channels returns 500 when import fails', async () => {
     jest.resetModules();
     jest.doMock('axios', () => ({ post: jest.fn(), get: jest.fn() }));
@@ -50,13 +52,11 @@ describe('createApp additional branches', () => {
   it('OAuth callback updates existing token and calls save', async () => {
     process.env.ENABLE_CHAT = 'true';
     jest.resetModules();
-    const postMock = jest.fn();
-    const getMock = jest.fn();
-    jest.doMock('axios', () => ({ post: postMock, get: getMock }));
 
     // simulate token exchange and user fetch
-    postMock.mockResolvedValue({ data: { access_token: 'at', refresh_token: 'rt', expires_in: 3600, scope: 'chat:read chat:edit' } });
-    getMock.mockResolvedValue({ data: { data: [{ id: 'u1', login: 'tester', broadcaster_type: '' }] } });
+    jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, scope: 'chat:read chat:edit' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: 'u1', login: 'tester', broadcaster_type: '' }] })));
 
     const tokenDoc = { scope: ['chat:read', 'chat:edit'] };
     const findOneAndUpdateMock = jest.fn().mockResolvedValue(tokenDoc);
@@ -69,7 +69,9 @@ describe('createApp additional branches', () => {
     const createApp = (await import('../src/util/createApp')).default as any;
     const app = createApp();
 
-    const res = await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc' });
+    const authorization = await request(app).get('/api/v1/twitch');
+    const state = new URL(authorization.headers.location).searchParams.get('state');
+    const res = await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc', state: state ?? '' });
     expect(res.status).toBe(200);
     expect(findOneAndUpdateMock).toHaveBeenCalledWith(
       { user_id: 'u1' },

@@ -30,6 +30,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 		listenerInstances = [];
 		SubscriptionModel = {
 			findOne: jest.fn().mockResolvedValue(null),
+			find: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
 			updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(undefined) }),
 			findOneAndDelete: jest.fn().mockResolvedValue(null),
 			deleteMany: jest.fn().mockResolvedValue(undefined),
@@ -40,6 +41,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 		};
 		apiClient = {
 			chat: { sendAnnouncement: jest.fn().mockResolvedValue(undefined) },
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [] }),
 		};
 		chatClient = {
 			say: jest.fn().mockResolvedValue(undefined),
@@ -83,7 +85,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 			}
 		}
 
-		jest.doMock('@twurple/eventsub-ws', () => ({ EventSubWsListener: MockEventSubWsListener }));
+		jest.doMock('../src/twitch/eventSubClient', () => ({ TwitchEventSubClient: MockEventSubWsListener }));
 		apiClient.channels = { getChannelInfoById: jest.fn().mockResolvedValue({ gameId: 'game-1' }) };
 		jest.doMock('../src/api/userApiClient', () => ({ getUserApi: jest.fn().mockResolvedValue(apiClient) }));
 		jest.doMock('../src/chat', () => ({ getExistingChatClient }));
@@ -150,6 +152,29 @@ describe('EventSub listener lifecycle and handlers', () => {
 			{ upsert: true },
 		);
 		expect(retryManager.markSucceeded).toHaveBeenCalledWith('sub-1', 'user-1');
+	});
+
+	test('removes local subscription rows no longer present in Twitch', async () => {
+		const { getEventSubs } = await loadModule();
+		SubscriptionModel.find.mockReturnValue({
+			lean: jest.fn().mockResolvedValue([
+				{ subscriptionId: 'stale-sub', authUserId: 'user-1' },
+				{ subscriptionId: 'active-sub', authUserId: 'user-1' },
+			]),
+		});
+		apiClient.listEventSubSubscriptions.mockResolvedValue({
+			data: [{ id: 'active-sub' }],
+		});
+		await getEventSubs();
+
+		await handlers.onUserSocketConnect('user-1');
+
+		expect(SubscriptionModel.find).toHaveBeenCalledWith({ authUserId: 'user-1' });
+		expect(SubscriptionModel.findOneAndDelete).toHaveBeenCalledTimes(1);
+		expect(SubscriptionModel.findOneAndDelete).toHaveBeenCalledWith({
+			subscriptionId: 'stale-sub',
+			authUserId: 'user-1',
+		});
 	});
 
 	test('treats an existing subscription as idempotent and does not overwrite it', async () => {

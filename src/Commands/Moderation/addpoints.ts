@@ -1,5 +1,6 @@
-import type { ApiClient, HelixChannelEditor, UserIdResolvable, UserNameResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ApiClient } from '../../api/userApiClient';
+import type { HelixChannelEditor, UserIdResolvable, UserNameResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import { WebhookClient, EmbedBuilder } from 'discord.js';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
@@ -7,6 +8,7 @@ import { deposit } from '../../services/economyService';
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
 import { CommandUsageWebhookTOKEN, commandUsageWebhookID } from '../../util/constants';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 /**
  * Checks if a user is authorized to execute a command.
@@ -34,7 +36,7 @@ function isAuthorized(msg: ChatMessage, userApiClient: ApiClient): Promise<boole
 
 const addpoints: Command = {
 	name: 'addpoints',
-	description: 'Give points to a viewer',
+	description: 'Give currency to a viewer',
 	usage: '!addpoints <user> <amount>',
 	/**
 	 * Execute the addpoints command to add points to a user's balance.
@@ -92,6 +94,7 @@ const addpoints: Command = {
 
 		// Perform the deposit via the economy service (creates account if needed)
 		try {
+			const currencyName = await getEconomyCurrencyName();
 			const acct = await deposit(userSearch.id, amountToAdd, { admin: { id: msg.userInfo.userId, name: msg.userInfo.displayName }, channel });
 
 			const addPointsEmbed = new EmbedBuilder()
@@ -113,16 +116,15 @@ const addpoints: Command = {
 					{ name: 'Balance Added', value: `${amountToAdd}`, inline: false },
 					{ name: 'New Balance', value: `${acct.balance?.bank ?? 0}`, inline: true },
 				])
-				.setFooter({ text: `${msg.userInfo.displayName} just added points to ${args[0].replace('@', '')} in ${channel}'s twitch channel` })
+				.setFooter({ text: `${msg.userInfo.displayName} just added ${currencyName} to ${args[0].replace('@', '')} in ${channel}'s twitch channel` })
 				.setTimestamp();
 
-			// Send a message to the chat confirming the points added
-			await chatClient.say(channel, `Added ${amountToAdd} points to ${targetUser}. New balance: ${acct.balance?.bank ?? 0}`);
+			await chatClient.say(channel, `Added ${amountToAdd} ${currencyName} to ${targetUser}. New balance: ${acct.balance?.bank ?? 0}`);
 			await commandUsage.send({ embeds: [addPointsEmbed] });
 		} catch (err: unknown) {
 			if (err instanceof Error) {
-				logger.error('Error adding points:', err);
-				await chatClient.say(channel, `Failed to add points: ${err?.message ?? 'unknown error'}`);
+				logger.error('Error adding currency:', err);
+				await chatClient.say(channel, `Failed to add currency: ${err?.message ?? 'unknown error'}`);
 			}
 		}
 	}

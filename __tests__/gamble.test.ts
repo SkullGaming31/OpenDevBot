@@ -29,7 +29,7 @@ describe('gamble command', () => {
 
 		const chatClient = await (chat as any).getChatClient();
 		expect(chatClient.say).toHaveBeenCalled();
-		expect((chatClient.say as any).mock.calls[0][1]).toMatch(/do not have enough coins/);
+		expect((chatClient.say as any).mock.calls[0][1]).toMatch(/do not have enough points/);
 	});
 
 	test('winning credits user and announces win', async () => {

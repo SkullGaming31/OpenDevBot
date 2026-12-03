@@ -1,19 +1,19 @@
-The repository is a Twitch chatbot (OpenDevBot) using Twurple for Twitch integration and basic Discord webhooks for notifications.
+The repository is a Twitch chatbot (OpenDevBot) with a first-party Twitch integration and basic Discord webhook notifications.
 # Copilot / AI Agent Quick Guide — OpenDevBot
 
-This repo is a Twitch chatbot built on Twurple with Discord webhook notifications. The notes below focus on patterns and workflows an AI coding agent needs to be productive quickly.
+This repo is a Twitch chatbot with native Twitch OAuth/Helix, IRC chat, EventSub, and Discord webhook integrations. The notes below focus on patterns and workflows an AI coding agent needs to be productive quickly.
 
 **Big picture**
 - `src/index.ts`: app bootstrap — opens the SQLite database, starts Express, and conditionally starts EventSub and chat based on env flags.
 - `src/chat.ts`: IRC/chat client and command loader (dynamic imports). Commands live in `src/Commands/**`.
 - `src/EventSubEvents.ts`: EventSub websocket listeners and Discord webhook sends via `discord.js` `WebhookClient`.
-- `src/auth/authProvider.ts` + `src/api/userApiClient.ts`: Twurple auth wiring. Tokens live in SQLite (`src/database/models/tokenModel.ts`).
+- `src/twitch/`: first-party Twitch token, Helix, IRC, and EventSub clients. Tokens live in SQLite (`src/database/models/tokenModel.ts`).
 
 **Key conventions (project-specific)**
 - Commands are modules under `src/Commands/**`. Each default-exported object must include `execute(channel, user, args, text, msg)`. Optional keys: `aliases`, `cooldown`, `moderator`, `devOnly`.
 - Loader chooses `.ts` in dev and `.js` in prod — do not rename or move files without adjusting loader logic.
 - Environment flag misspelling: `ENVIRONMENT` (and sometimes `Env`) controls prod/dev behavior. Also use `ENABLE_CHAT` and `ENABLE_EVENTSUB` toggles.
-- Tokens: Twitch tokens are stored in SQLite; `authProvider` refreshes tokens and updates the database via `onRefresh`.
+- Tokens: Twitch tokens are stored in SQLite; `TwitchTokenManager` refreshes them and persists rotated credentials.
 
 **Dev / run workflows**
 - Start (dev): `npm run start` (uses `ts-node` to run `src/index.ts`).

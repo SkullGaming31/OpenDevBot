@@ -1,5 +1,4 @@
 import request from 'supertest';
-import axios from 'axios';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -10,7 +9,13 @@ import TransactionLog from '../src/database/models/transactionLog';
 import { closeSqliteDatabase, getSqliteDatabase, openSqliteDatabase } from '../src/database/sqliteConnection';
 
 const mockGetUsersByIds = jest.fn();
-const mockGetUserApi = jest.fn(async () => ({ users: { getUsersByIds: mockGetUsersByIds } }));
+const mockListEventSubSubscriptions = jest.fn();
+const mockDeleteEventSubSubscription = jest.fn();
+const mockGetUserApi = jest.fn(async () => ({
+	users: { getUsersByIds: mockGetUsersByIds },
+	listEventSubSubscriptions: mockListEventSubSubscriptions,
+	deleteEventSubSubscription: mockDeleteEventSubSubscription,
+}));
 const mockRestartChat = jest.fn();
 const mockStopChat = jest.fn();
 const mockRecreateEventSubs = jest.fn();
@@ -46,7 +51,10 @@ describe('SQLite dashboard admin endpoints', () => {
 
 	beforeEach(() => {
 		mockGetUsersByIds.mockReset().mockResolvedValue([]);
+		mockListEventSubSubscriptions.mockReset().mockResolvedValue({ data: [], totalCost: 0, total: 0 });
+		mockDeleteEventSubSubscription.mockReset().mockResolvedValue(undefined);
 		mockGetUserApi.mockClear();
+		mockRecreateEventSubs.mockReset().mockResolvedValue(undefined);
 		getSqliteDatabase().exec(`CREATE TABLE IF NOT EXISTS application_documents (
 			collection TEXT NOT NULL,
 			id TEXT NOT NULL,
@@ -81,6 +89,171 @@ describe('SQLite dashboard admin endpoints', () => {
 		expect(response.body).toMatchObject({ total: 2, page: 2, limit: 1 });
 		expect(response.body.items).toHaveLength(1);
 		expect(response.body.items[0].userId).toBeTruthy();
+	});
+
+	it('deletes remote EventSub subscriptions for connected accounts and rebuilds the active set', async () => {
+		const previousEventSubFlag = process.env.ENABLE_EVENTSUB;
+		process.env.ENABLE_EVENTSUB = 'true';
+		try {
+			await TokenModel.create([
+				{
+					user_id: 'streamer-1',
+					login: 'streamerone',
+					access_token: 'access-1',
+					refresh_token: 'refresh-1',
+					scope: [],
+					expires_in: 3600,
+					obtainmentTimestamp: 100,
+					broadcaster_type: '',
+				},
+				{
+					user_id: 'streamer-2',
+					login: 'streamertwo',
+					access_token: 'access-2',
+					refresh_token: 'refresh-2',
+					scope: [],
+					expires_in: 3600,
+					obtainmentTimestamp: 100,
+					broadcaster_type: '',
+				},
+			]);
+			const { SubscriptionModel } = await import('../src/database/models/eventSubscriptions');
+			const { RetryModel } = await import('../src/EventSub/retryModel');
+			await SubscriptionModel.create([
+				{ subscriptionId: 'old-1', authUserId: 'streamer-1', type: 'stream.online' },
+				{ subscriptionId: 'old-2', authUserId: 'streamer-2', type: 'stream.offline' },
+			]);
+			await RetryModel.create([
+				{ subscriptionId: 'old-1', authUserId: 'streamer-1', attempts: 1, status: 'pending' },
+				{ subscriptionId: 'old-2', authUserId: 'streamer-2', attempts: 2, status: 'failed' },
+			]);
+			mockListEventSubSubscriptions.mockImplementation(async (authUserId: string) => ({
+				data: [{
+					id: `remote-${authUserId}`,
+					type: 'stream.online',
+					version: '1',
+					status: 'enabled',
+					condition: {},
+					transport: { method: 'websocket', session_id: `session-${authUserId}` },
+					cost: 1,
+				}],
+				totalCost: 1,
+				total: 1,
+			}));
+
+			const response = await request(app)
+				.post('/api/v1/admin/eventsubs/reset')
+				.set('x-admin-token', token);
+
+			expect(response.status).toBe(200);
+			expect(response.body).toMatchObject({ deleted: 2, failed: 0, accounts: 2, restarted: true });
+			expect(mockDeleteEventSubSubscription).toHaveBeenNthCalledWith(1, 'remote-streamer-1', 'streamer-1');
+			expect(mockDeleteEventSubSubscription).toHaveBeenNthCalledWith(2, 'remote-streamer-2', 'streamer-2');
+			expect(await SubscriptionModel.countDocuments({})).toBe(0);
+			expect(await RetryModel.countDocuments({})).toBe(0);
+			expect(mockRecreateEventSubs).toHaveBeenCalledTimes(1);
+		} finally {
+			if (previousEventSubFlag === undefined) Reflect.deleteProperty(process.env, 'ENABLE_EVENTSUB');
+			else process.env.ENABLE_EVENTSUB = previousEventSubFlag;
+		}
+	});
+
+	it('keeps local subscription records when Twitch rejects a remote delete', async () => {
+		const previousEventSubFlag = process.env.ENABLE_EVENTSUB;
+		process.env.ENABLE_EVENTSUB = 'false';
+		try {
+			await TokenModel.create({
+				user_id: 'streamer-failed',
+				login: 'streamerfailed',
+				access_token: 'access-failed',
+				refresh_token: 'refresh-failed',
+				scope: [],
+				expires_in: 3600,
+				obtainmentTimestamp: 100,
+				broadcaster_type: '',
+			});
+			const { SubscriptionModel } = await import('../src/database/models/eventSubscriptions');
+			await SubscriptionModel.create({
+				subscriptionId: 'remote-failed',
+				authUserId: 'streamer-failed',
+				type: 'stream.online',
+			});
+			mockListEventSubSubscriptions.mockResolvedValue({
+				data: [{
+					id: 'remote-failed',
+					type: 'stream.online',
+					version: '1',
+					status: 'enabled',
+					condition: {},
+					transport: { method: 'websocket', session_id: 'session-failed' },
+					cost: 1,
+				}],
+				totalCost: 1,
+				total: 1,
+			});
+			mockDeleteEventSubSubscription.mockRejectedValue(new Error('Twitch unavailable'));
+
+			const response = await request(app)
+				.post('/api/v1/admin/eventsubs/reset')
+				.set('x-admin-token', token);
+
+			expect(response.status).toBe(207);
+			expect(response.body).toMatchObject({ deleted: 0, failed: 1, accounts: 1, restarted: false });
+			expect(response.body.errors[0]).toMatchObject({
+				authUserId: 'streamer-failed',
+				subscriptionId: 'remote-failed',
+			});
+			expect(await SubscriptionModel.countDocuments({})).toBe(1);
+			expect(mockRecreateEventSubs).not.toHaveBeenCalled();
+		} finally {
+			if (previousEventSubFlag === undefined) Reflect.deleteProperty(process.env, 'ENABLE_EVENTSUB');
+			else process.env.ENABLE_EVENTSUB = previousEventSubFlag;
+		}
+	});
+
+	it('includes the EventSub type in the dashboard subscription list', async () => {
+		const { SubscriptionModel } = await import('../src/database/models/eventSubscriptions');
+		const { RetryModel } = await import('../src/EventSub/retryModel');
+		await SubscriptionModel.create({
+			subscriptionId: '3c9c0ab7-74ff-4439-9de8-c1683a0a5d1b',
+			authUserId: 'streamer-1',
+			type: 'channel.raid',
+		});
+		await RetryModel.create({
+			subscriptionId: '3c9c0ab7-74ff-4439-9de8-c1683a0a5d1b',
+			authUserId: 'streamer-1',
+			attempts: 0,
+			status: 'pending',
+		});
+
+		const response = await request(app)
+			.get('/api/v1/admin/eventsubs')
+			.set('x-admin-token', token);
+
+		expect(response.status).toBe(200);
+		expect(response.body.items).toEqual([
+			expect.objectContaining({
+				subscriptionId: '3c9c0ab7-74ff-4439-9de8-c1683a0a5d1b',
+				type: 'channel.raid',
+			}),
+		]);
+	});
+
+	it('omits orphaned successful retry records from the subscription list', async () => {
+		const { RetryModel } = await import('../src/EventSub/retryModel');
+		await RetryModel.create({
+			subscriptionId: 'stale-retry-record',
+			authUserId: 'streamer-2',
+			attempts: 0,
+			status: 'succeeded',
+		});
+
+		const response = await request(app)
+			.get('/api/v1/admin/eventsubs')
+			.set('x-admin-token', token);
+
+		expect(response.status).toBe(200);
+		expect(response.body.items).toEqual([]);
 	});
 
 	it('shows stored, locally known, and Twitch-resolved names while keeping IDs for account actions', async () => {
@@ -255,6 +428,38 @@ describe('SQLite dashboard admin endpoints', () => {
 		expect(invalid.status).toBe(400);
 	});
 
+	it('loads, saves, and validates the economy currency name', async () => {
+		const initial = await request(app)
+			.get('/api/v1/admin/settings/economy')
+			.set('x-admin-token', token);
+		expect(initial.status).toBe(200);
+		expect(initial.body.currencyName).toBe('points');
+
+		const saved = await request(app)
+			.put('/api/v1/admin/settings/economy')
+			.set('x-admin-token', token)
+			.send({ currencyName: '  Stars  ' });
+		expect(saved.status).toBe(200);
+		expect(saved.body.currencyName).toBe('Stars');
+
+		const loaded = await request(app)
+			.get('/api/v1/admin/settings/economy')
+			.set('x-admin-token', token);
+		expect(loaded.body.currencyName).toBe('Stars');
+
+		const empty = await request(app)
+			.put('/api/v1/admin/settings/economy')
+			.set('x-admin-token', token)
+			.send({ currencyName: '   ' });
+		expect(empty.status).toBe(400);
+
+		const tooLong = await request(app)
+			.put('/api/v1/admin/settings/economy')
+			.set('x-admin-token', token)
+			.send({ currencyName: 'a'.repeat(33) });
+		expect(tooLong.status).toBe(400);
+	});
+
 	it('returns persisted streamer and bot identities without exposing token credentials', async () => {
 		await TokenModel.create([
 			{
@@ -310,7 +515,7 @@ describe('SQLite dashboard admin endpoints', () => {
 			broadcaster_type: 'affiliate',
 		});
 
-		const revoke = jest.spyOn(axios, 'post');
+		const revoke = jest.spyOn(global, 'fetch');
 
 		const response = await request(app)
 			.delete('/api/v1/admin/twitch/accounts/123456')
@@ -392,7 +597,7 @@ describe('SQLite dashboard admin endpoints', () => {
 			obtainmentTimestamp: 200,
 			broadcaster_type: 'affiliate',
 		});
-		const revoke = jest.spyOn(axios, 'post').mockResolvedValue({} as never);
+		const revoke = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null));
 
 		const response = await request(app)
 			.post('/api/v1/admin/twitch/accounts/123456/revoke')
@@ -400,7 +605,7 @@ describe('SQLite dashboard admin endpoints', () => {
 
 		expect(response.status).toBe(200);
 		expect(revoke).toHaveBeenCalledTimes(2);
-		expect(revoke.mock.calls.map(([, body]) => (body as URLSearchParams).get('token'))).toEqual([
+		expect(revoke.mock.calls.map(([, requestInit]) => requestInit?.body instanceof URLSearchParams ? requestInit.body.get('token') : null)).toEqual([
 			'streamer-access-secret',
 			'streamer-refresh-secret',
 		]);
@@ -418,7 +623,7 @@ describe('SQLite dashboard admin endpoints', () => {
 			obtainmentTimestamp: 200,
 			broadcaster_type: 'affiliate',
 		});
-		jest.spyOn(axios, 'post').mockRejectedValue(new Error('Twitch unavailable'));
+		jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
 
 		const response = await request(app)
 			.post('/api/v1/admin/twitch/accounts/123456/revoke')

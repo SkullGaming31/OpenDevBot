@@ -634,6 +634,8 @@
       padding: 10px 16px;
       border-radius: 10px;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+      max-width: min(560px, calc(100vw - 32px));
+      text-align: center;
     }
   </style>
 </head>
@@ -668,6 +670,7 @@
         const total = ref(items.value.length);
         const selected = ref(new Set());
         const toast = ref('');
+        let toastTimer = null;
 
         // Economy panel state
         const economyAccounts = ref([]);
@@ -783,9 +786,10 @@
         }
 
 
-        function showToast(msg) {
+        function showToast(msg, duration = 2400) {
           toast.value = msg;
-          setTimeout(() => { toast.value = ''; }, 2400);
+          if (toastTimer) clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => { toast.value = ''; }, duration);
         }
 
         function signUp(type = 'user') {
@@ -865,17 +869,30 @@
           const name = joinInput.value.trim().toLowerCase();
           if (!name) return;
           if (!hasBridge) { channels.value.push(name); joinInput.value = ''; return; }
-          await window.adminApi.fetch('/api/v1/chat/join', { method: 'POST', body: JSON.stringify({ username: name }) });
+          const result = await window.adminApi.fetch('/api/v1/chat/join', { method: 'POST', body: JSON.stringify({ username: name }) });
+          if (result?.error) throw new Error(result.error);
+          if (result?.ok !== true) throw new Error('Chat server did not confirm joining the channel');
           joinInput.value = '';
           await loadChannels();
-          showToast(`Joined #${name}`);
+          showToast(result.eventSubError
+            ? `Joined #${name}, but EventSub could not resume: ${result.eventSubError}`
+            : `Joined #${name}`);
         }
 
         async function partChannel(name) {
           if (!hasBridge) { channels.value = channels.value.filter(c => c !== name); return; }
-          await window.adminApi.fetch('/api/v1/chat/part', { method: 'POST', body: JSON.stringify({ username: name }) });
-          await loadChannels();
-          showToast(`Left #${name}`);
+          try {
+            const result = await window.adminApi.fetch('/api/v1/chat/part', { method: 'POST', body: JSON.stringify({ username: name }) });
+            if (result?.error) throw new Error(result.error);
+            if (result?.ok !== true) throw new Error('Chat server did not confirm leaving the channel');
+            await loadChannels();
+            showToast(result.eventSub?.errors?.length
+              ? `Left #${name}; ${result.eventSub.deleted} subscription(s) deleted, ${result.eventSub.errors.length} failed`
+              : `Left #${name}`);
+          } catch (error) {
+            console.error('Failed to leave chat channel', error);
+            showToast(error instanceof Error ? `Failed to leave #${name}: ${error.message}` : `Failed to leave #${name}`);
+          }
         }
 
         async function loadQueue() {
@@ -921,6 +938,7 @@
           const start = (esPage.value - 1) * esLimit;
           return esItems.value.slice(start, start + esLimit);
         });
+        const eventSubResetting = ref(false);
 
         async function loadEventSubs() {
           if (!hasBridge) return;
@@ -932,6 +950,39 @@
           } catch (e) {
             // ignore; keep previous state
             console.debug('Failed to load eventsubs', e);
+          }
+        }
+
+        async function resetEventSubs() {
+          if (!hasBridge) { showToast('Reset requires the Electron shell'); return; }
+          const confirmed = await showConfirmModal(
+            'Delete all EventSub subscriptions belonging to this app for connected Twitch accounts? The bot will then recreate only the subscriptions it currently needs.'
+          );
+          if (!confirmed) return;
+
+          eventSubResetting.value = true;
+          try {
+            const result = await window.adminApi.fetch('/api/v1/admin/eventsubs/reset', { method: 'POST' });
+            await loadEventSubs();
+            if (result?.error) {
+              const deleted = Number(result.deleted) || 0;
+              throw new Error(`${deleted} deleted before failure. ${result.details || result.error}`);
+            }
+            const deleted = Number(result?.deleted) || 0;
+            const failed = Number(result?.failed) || 0;
+            if (failed > 0) {
+              console.error('EventSub reset had failures', result.errors);
+              showToast(`Deleted ${deleted} subscriptions; ${failed} operations failed. Check logs and refresh the panel.`, 10000);
+            } else if (result?.restarted) {
+              showToast(`Deleted ${deleted} subscriptions; rebuilding the bot's active subscriptions.`, 8000);
+            } else {
+              showToast(`Deleted ${deleted} subscriptions. EventSub is disabled, so none were rebuilt.`, 8000);
+            }
+          } catch (e) {
+            console.error(e);
+            showToast(`Failed to reset EventSub subscriptions: ${e instanceof Error ? e.message : 'Unknown error'}`, 10000);
+          } finally {
+            eventSubResetting.value = false;
           }
         }
 
@@ -991,6 +1042,54 @@
         })());
 
         const settingsError = ref('');
+        const economyCurrencyName = ref('points');
+        const economyCurrencyError = ref('');
+        const economyCurrencySaving = ref(false);
+
+        async function loadEconomyCurrency() {
+          if (!hasBridge) return;
+          try {
+            const response = await window.adminApi.fetch('/api/v1/admin/settings/economy');
+            if (response && response.error) throw new Error(response.error);
+            if (typeof response?.currencyName !== 'string') throw new Error('Invalid response from economy settings API');
+            economyCurrencyName.value = response.currencyName;
+            economyCurrencyError.value = '';
+          } catch (e) {
+            console.error('Failed to load economy currency name', e);
+            economyCurrencyError.value = e instanceof Error ? e.message : String(e);
+          }
+        }
+
+        async function saveEconomyCurrency() {
+          const currencyName = economyCurrencyName.value.trim();
+          if (!currencyName || currencyName.length > 32) {
+            economyCurrencyError.value = 'Currency name must be between 1 and 32 characters';
+            return;
+          }
+
+          economyCurrencySaving.value = true;
+          try {
+            if (hasBridge) {
+              const response = await window.adminApi.fetch('/api/v1/admin/settings/economy', {
+                method: 'PUT',
+                body: JSON.stringify({ currencyName }),
+              });
+              if (response && response.error) throw new Error(response.error);
+              if (typeof response?.currencyName !== 'string') throw new Error('Invalid response from economy settings API');
+              economyCurrencyName.value = response.currencyName;
+            } else {
+              economyCurrencyName.value = currencyName;
+            }
+            economyCurrencyError.value = '';
+            showToast('Economy currency name saved');
+          } catch (e) {
+            console.error('Failed to save economy currency name', e);
+            economyCurrencyError.value = e instanceof Error ? e.message : String(e);
+            showToast('Failed to save economy currency name');
+          } finally {
+            economyCurrencySaving.value = false;
+          }
+        }
 
         async function loadMonitorSettings() {
           if (!hasBridge) return;
@@ -1324,7 +1423,7 @@
           if (hasBridge) {
             window.twitchApi.onSignupComplete((result) => {
               if (result?.result?.error) {
-                showToast(result.result.error);
+                showToast(result.result.error, 10000);
                 return;
               }
 
@@ -1344,7 +1443,7 @@
           }
 
           loadStatus();
-          setInterval(loadStatus, 120000);
+          setInterval(loadStatus, 5000);
           setInterval(() => { liveUptimeSeconds.value += 1; }, 1000);
 
           // inform main process of initial visibility preferences so it can filter upstream
@@ -1379,8 +1478,9 @@
           requeue, remove, queueDryRunSamples, fmtTime, limit, botStatus, liveUptimeSeconds, formatUptime, openLogs,
           // Live monitor
           monitorFeed, chatFeed, eventMonitorFeed, monitorSettings, settingsError, loadMonitorSettings, saveMonitorSettings, resetMonitorSettings, clearMonitor, eventType, eventLabel, eventIcon, eventColor, showAllEvents, hideAllEvents,
+          economyCurrencyName, economyCurrencyError, economyCurrencySaving, loadEconomyCurrency, saveEconomyCurrency,
           // EventSub panel bindings
-          esItems, esTotal, esPage, esPageItems, esTotalPages, loadEventSubs, esPrevPage, esNextPage,
+          esItems, esTotal, esPage, esPageItems, esTotalPages, loadEventSubs, resetEventSubs, eventSubResetting, esPrevPage, esNextPage,
           // Economy
           economyAccounts, economyTotal, economyPage, economyLimit, economyPageCount, economyError, economyLoading, loadEconomy,
           editAccount, deleteAccount, // expose edit/delete handlers to template
@@ -1404,7 +1504,7 @@
       <div class="main-nav">
         <button class="nav-item" :class="{ active: activeView === 'dashboard' }" @click="activeView='dashboard'">Dashboard</button>
         <button class="nav-item" :class="{ active: activeView === 'live' }" @click="activeView='live'">Live</button>
-        <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy())">Economy</button>
+        <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy(), loadEconomyCurrency())">Economy</button>
         <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="(activeView='settings', loadMonitorSettings())">Settings</button>
       </div>
       <div class="header-right">
@@ -1561,13 +1661,16 @@
           </div>
           <div class="tabs">
             <button class="tab" @click="loadEventSubs">refresh</button>
+            <button class="tab" :disabled="eventSubResetting" @click="resetEventSubs">
+              {{ eventSubResetting ? 'resetting...' : 'reset all' }}
+            </button>
           </div>
         </div>
         <div class="panel-body">
           <table v-if="esPageItems.length">
             <thead>
               <tr>
-                <th>Subscription ID</th>
+                <th>Subscription Type</th>
                 <th>Auth User</th>
                 <th>Present</th>
                 <th>Retry Status</th>
@@ -1578,7 +1681,10 @@
             </thead>
             <tbody>
               <tr v-for="it in esPageItems" :key="it.subscriptionId + ':' + it.authUserId">
-                <td class="mono-id">{{ it.subscriptionId }}</td>
+                <td>
+                  {{ it.type || 'Unknown EventSub type' }}
+                  <div class="mono-id">{{ it.subscriptionId }}</div>
+                </td>
                 <td class="mono-id">{{ it.authUserId }}</td>
                 <td><span :class="it.present ? 'status-dot up' : 'status-dot down'"> </span> {{ it.present ? 'active' : 'missing' }}</td>
                 <td>{{ it.retryStatus }}</td>
@@ -1738,6 +1844,23 @@
     <!-- Economy view -->
     <main v-if="activeView === 'economy'">
       <div style="max-width:1180px;margin:0 auto;padding:26px 32px 40px;">
+        <section class="panel" style="margin-bottom:18px">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">Economy</div>
+              <h2>Currency Name</h2>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div v-if="economyCurrencyError" class="empty" style="color:var(--danger)">{{ economyCurrencyError }}</div>
+            <label for="economy-currency-name">Name displayed for the bot's economy balance (default: points)</label>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+              <input id="economy-currency-name" type="text" maxlength="32" v-model="economyCurrencyName" style="flex:1;background:var(--panel-raised);border:1px solid var(--line);color:var(--text);padding:8px;border-radius:8px" />
+              <button class="btn btn-primary" :disabled="economyCurrencySaving" @click="saveEconomyCurrency">{{ economyCurrencySaving ? 'Saving…' : 'Save' }}</button>
+            </div>
+            <div style="margin-top:8px;font-size:12px;color:var(--text-dim)">This name is used in economy command messages and dashboard balances. Twitch channel points are separate.</div>
+          </div>
+        </section>
         <section class="panel">
           <div class="panel-head">
             <div>
@@ -1755,7 +1878,7 @@
               <thead>
                 <tr>
                   <th>User</th>
-                  <th>Balance</th>
+                  <th>Balance ({{ economyCurrencyName }})</th>
                   <th>Actions</th>
                   <th>Updated</th>
                 </tr>

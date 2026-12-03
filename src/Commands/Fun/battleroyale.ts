@@ -1,12 +1,13 @@
 import { Command } from '../../interfaces/Command';
 import { getChatClient } from '../../chat';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import fs from 'fs';
 import path from 'path';
 import logger from '../../util/logger';
 import { randomInt } from 'crypto';
 import { sleep } from '../../util/util';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 /**
  * TODO:
@@ -374,6 +375,7 @@ const battleroyale: Command = {
 
 			// Award coins to survivors (one-time at end) — best-effort
 			// Award XP and coins proportional to rounds survived (only to final survivors)
+			const currencyName = await getEconomyCurrencyName();
 			const survivorAnnouncements: string[] = [];
 			for (const s of survivors) {
 				const rounds = participants[s].roundsSurvived || 0;
@@ -397,9 +399,9 @@ const battleroyale: Command = {
 					});
 				}
 				if (participants[s].level > prevLevel) {
-					survivorAnnouncements.push(`${s} survived and earned ${coins} coins and ${xpGain} XP and leveled up to ${participants[s].level}!`);
+					survivorAnnouncements.push(`${s} survived and earned ${coins} ${currencyName} and ${xpGain} XP and leveled up to ${participants[s].level}!`);
 				} else {
-					survivorAnnouncements.push(`${s} survived and earned ${coins} coins and ${xpGain} XP (now ${participants[s].xp} XP).`);
+					survivorAnnouncements.push(`${s} survived and earned ${coins} ${currencyName} and ${xpGain} XP (now ${participants[s].xp} XP).`);
 				}
 			}
 			if (survivorAnnouncements.length) {

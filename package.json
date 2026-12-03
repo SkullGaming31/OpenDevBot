@@ -1,7 +1,7 @@
 {
   "name": "opendevbot",
   "version": "0.9.2",
-  "description": "A personal Twitch chatbot using Twurple and Discord webhooks",
+  "description": "A personal Twitch chatbot with first-party Twitch integration and Discord webhooks",
   "main": "dist-electron/electron/main.js",
   "author": "SkullGaming31",
   "license": "MIT",
@@ -46,10 +46,6 @@
     }
   },
   "dependencies": {
-    "@twurple/api": "^8.1.4",
-    "@twurple/auth": "^8.1.4",
-    "@twurple/chat": "^8.1.4",
-    "@twurple/eventsub-ws": "^8.1.4",
     "axios": "^1.20.0",
     "countdown": "^2.6.0",
     "discord-api-types": "^0.38.47",
@@ -88,6 +84,7 @@
     "typescript": "^6.0.3"
   },
   "overrides": {
+    "tar": "8.1.0",
     "@electron/universal": {
       "minimatch@^9.0.0": "^11.0.5"
     },

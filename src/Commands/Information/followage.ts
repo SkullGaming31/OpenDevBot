@@ -1,7 +1,7 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import countdown from 'countdown';
 
-import type { UserIdResolvable } from '@twurple/api';
+import type { UserIdResolvable } from '../../twitch/types';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
