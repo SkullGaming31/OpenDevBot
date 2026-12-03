@@ -14,6 +14,7 @@ describe('native Twitch Helix client', () => {
 
 	afterEach(() => {
 		jest.restoreAllMocks();
+		jest.useRealTimers();
 		if (previousClientId === undefined) delete environment.TWITCH_CLIENT_ID;
 		else environment.TWITCH_CLIENT_ID = previousClientId;
 	});
@@ -47,6 +48,26 @@ describe('native Twitch Helix client', () => {
 		const api = await TwitchApiClient.create();
 
 		await expect(api.users.getUserByName('sample')).rejects.toThrow('Twitch Helix GET /users failed (403): missing scope');
+	});
+
+	test.each(['retry-after', 'ratelimit-reset'])('does not retry a 429 before a long %s window', async headerName => {
+		jest.useFakeTimers();
+		const headers: Record<string, string> = headerName === 'retry-after'
+			? { 'retry-after': '60' }
+			: { 'ratelimit-reset': String(Math.ceil(Date.now() / 1000) + 60) };
+		const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(
+			JSON.stringify({ message: 'rate limited' }),
+			{ status: 429, headers },
+		));
+		const api = await TwitchApiClient.create();
+		const request = api.users.getUserByName('sample');
+		const rejection = expect(request).rejects.toThrow('Twitch Helix GET /users failed (429): rate limited');
+
+		await jest.advanceTimersByTimeAsync(0);
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(jest.getTimerCount()).toBe(0);
+		await rejection;
 	});
 
 	test('deletes EventSub subscriptions by ID with the authenticated user', async () => {

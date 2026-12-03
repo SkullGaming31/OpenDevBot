@@ -4,7 +4,6 @@ import { createSubscriptionsForAuthUser } from '../EventSubEvents';
 import type { IRetryRecord } from './retryModel';
 import { SubscriptionModel } from '../database/models/eventSubscriptions';
 import { TokenModel } from '../database/models/tokenModel';
-import { sleep } from '../util/util';
 import logger from '../util/logger';
 import { getUserApi } from '../api/userApiClient';
 import { openDevBotID } from '../util/constants';
@@ -13,6 +12,20 @@ const POLL_INTERVAL_MS = process.env.EVENTSUB_RETRY_POLL_MS ? Number(process.env
 const MAX_CONCURRENT = process.env.EVENTSUB_RETRY_CONCURRENT ? Number(process.env.EVENTSUB_RETRY_CONCURRENT) : 3;
 
 let running = false;
+let workerLoop: Promise<void> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let resolvePollWait: (() => void) | null = null;
+
+function waitForNextPoll(): Promise<void> {
+	return new Promise(resolve => {
+		resolvePollWait = resolve;
+		pollTimer = setTimeout(() => {
+			pollTimer = null;
+			resolvePollWait = null;
+			resolve();
+		}, POLL_INTERVAL_MS);
+	});
+}
 
 export async function attemptResubscribe(rec: IRetryRecord): Promise<void> {
 	try {
@@ -93,23 +106,37 @@ export async function startRetryWorker(): Promise<void> {
 	running = true;
 	logger.info('EventSub RetryWorker started');
 
-	// Loop until process exits. Use a simple polling loop to avoid complex schedulers.
-	while (running) {
-		try {
-			const pending = await retryManager.getPending();
-			if (pending && pending.length > 0) {
-				// process up to MAX_CONCURRENT entries in parallel
-				const toProcess = pending.slice(0, MAX_CONCURRENT);
-				await Promise.all(toProcess.map((rec) => attemptResubscribe(rec)));
+	const loop = (async () => {
+		while (running) {
+			try {
+				const pending = await retryManager.getPending();
+				if (pending && pending.length > 0) {
+					const toProcess = pending.slice(0, MAX_CONCURRENT);
+					await Promise.all(toProcess.map((rec) => attemptResubscribe(rec)));
+				}
+			} catch (err) {
+				logger.error('RetryWorker: error during processing loop', err);
 			}
-		} catch (err) {
-			logger.error('RetryWorker: error during processing loop', err);
+			if (running) await waitForNextPoll();
 		}
-		// Sleep before next poll
-		await sleep(POLL_INTERVAL_MS);
+	})();
+	workerLoop = loop;
+	try {
+		await loop;
+	} finally {
+		if (workerLoop === loop) workerLoop = null;
+		running = false;
 	}
 }
 
 export async function stopRetryWorker(): Promise<void> {
 	running = false;
+	if (pollTimer) {
+		clearTimeout(pollTimer);
+		pollTimer = null;
+		const resolve = resolvePollWait;
+		resolvePollWait = null;
+		resolve?.();
+	}
+	await workerLoop;
 }

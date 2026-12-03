@@ -830,6 +830,29 @@ export async function initializeTwitchEventSub(): Promise<void> {
 
 let eventSubListenerPromise: Promise<EventSubWsListener> | null = null;
 let recreationPromise: Promise<void> | null = null;
+let eventSubShuttingDown = false;
+
+export async function shutdownTwitchEventSub(): Promise<void> {
+	eventSubShuttingDown = true;
+
+	const pendingRecreation = recreationPromise;
+	if (pendingRecreation) {
+		try {
+			await pendingRecreation;
+		} catch (error) {
+			logger.warn('EventSub listener recreation failed during shutdown', error);
+		}
+	}
+
+	const current = eventSubListenerPromise;
+	eventSubListenerPromise = null;
+	if (!current) return;
+
+	const listener = await current;
+	listener.stop();
+	initializedListeners.delete(listener);
+}
+
 /**
  * Creates a new EventSub listener and sets up the necessary event listeners
  * The listener is started immediately and will reconnect if the socket is disconnected
@@ -1018,6 +1041,9 @@ async function createEventSubListener(): Promise<EventSubWsListener> {
  * @returns A Promise resolving to the EventSubWsListener instance.
  */
 export async function getEventSubs(): Promise<EventSubWsListener> {
+	if (eventSubShuttingDown) {
+		throw new Error('Cannot create an EventSub listener after shutdown has started');
+	}
 	if (!eventSubListenerPromise) {
 		eventSubListenerPromise = createEventSubListener();
 	}
@@ -1087,9 +1113,13 @@ export async function resumeEventSubsForAuthUser(authUserId: string): Promise<vo
  * Refresh broadcaster data and replace the listener, registering event handlers again.
  */
 export async function recreateEventSubs(): Promise<void> {
+	if (eventSubShuttingDown) {
+		throw new Error('Cannot recreate the EventSub listener after shutdown has started');
+	}
 	if (recreationPromise) return recreationPromise;
 	recreationPromise = (async () => {
 		await initializeConstants();
+		if (eventSubShuttingDown) return;
 		const previous = eventSubListenerPromise;
 		if (previous) {
 			const listener = await previous;

@@ -24,6 +24,7 @@ type RequestOptions = {
 };
 type TwitchResponse<T> = { data?: T[]; total?: number; pagination?: { cursor?: string } };
 const BOT_USER_ID = process.env.OPENDEVBOT_ID || process.env.OPEN_DEV_BOT_ID || '659523613';
+const MAX_RETRY_DELAY_MS = 30_000;
 
 function asString(value: unknown): string {
 	return value === null || value === undefined ? '' : String(value);
@@ -97,8 +98,10 @@ export class TwitchApiClient {
 				const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
 					? retryAfter * 1000
 					: resetAt > 0 ? Math.max(0, resetAt * 1000 - Date.now()) : 1000 * (attempt + 1);
-				await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 30_000)));
-				continue;
+				if (waitMs <= MAX_RETRY_DELAY_MS) {
+					await new Promise(resolve => setTimeout(resolve, waitMs));
+					continue;
+				}
 			}
 			let payload: TwitchRecord = {};
 			if (text) {

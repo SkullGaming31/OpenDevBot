@@ -4,8 +4,16 @@ const mockEventSub = jest.fn().mockResolvedValue(undefined);
 const mockChat = jest.fn().mockResolvedValue(undefined);
 const mockConstants = jest.fn().mockResolvedValue(undefined);
 const mockRetryWorker = jest.fn().mockResolvedValue(undefined);
+const mockStopRetryWorker = jest.fn().mockResolvedValue(undefined);
+const mockShutdownEventSub = jest.fn().mockResolvedValue(undefined);
+const mockShutdownChat = jest.fn().mockResolvedValue(undefined);
 const mockListen = jest.fn();
 const mockWindow = { loadFile: jest.fn(), on: jest.fn() };
+const appHandlers = new Map<string, (...args: unknown[]) => unknown>();
+const mockAppOn = jest.fn((event: string, handler: (...args: unknown[]) => unknown) => {
+	appHandlers.set(event, handler);
+});
+const mockAppQuit = jest.fn();
 const mockLogger = {
 	info: jest.fn(), warn: jest.fn(), error: jest.fn(), time: jest.fn(), timeEnd: jest.fn(),
 };
@@ -20,11 +28,23 @@ describe('Electron startup integration flags', () => {
 		mockEventSub.mockReset().mockResolvedValue(undefined);
 		mockChat.mockReset().mockResolvedValue(undefined);
 		mockConstants.mockReset().mockResolvedValue(undefined);
+		mockStopRetryWorker.mockReset().mockResolvedValue(undefined);
+		mockShutdownEventSub.mockReset().mockResolvedValue(undefined);
+		mockShutdownChat.mockReset().mockResolvedValue(undefined);
+		mockAppQuit.mockReset();
+		mockAppOn.mockClear();
+		appHandlers.clear();
 		process.env.ENVIRONMENT = 'dev';
 		process.env.INJURY_CLEANUP_INTERVAL_MS = '0';
 		jest.doMock('dotenv', () => ({ config: jest.fn() }));
 		jest.doMock('electron', () => ({
-			app: { isPackaged: false, getPath: jest.fn(() => 'test-user-data'), whenReady: () => Promise.resolve(), on: jest.fn() },
+			app: {
+				isPackaged: false,
+				getPath: jest.fn(() => 'test-user-data'),
+				whenReady: () => Promise.resolve(),
+				on: mockAppOn,
+				quit: mockAppQuit,
+			},
 			BrowserWindow: jest.fn(() => mockWindow),
 			ipcMain: { on: jest.fn() },
 		}));
@@ -38,9 +58,15 @@ describe('Electron startup integration flags', () => {
 		jest.doMock('../../electron/twitchSignup', () => ({ registerTwitchSignupHandler: jest.fn() }));
 		jest.doMock('../../electron/logsBridge', () => ({ registerLogsBridge: jest.fn() }));
 		jest.doMock('../../src/util/constants', () => ({ initializeConstants: mockConstants }));
-		jest.doMock('../../src/EventSubEvents', () => ({ initializeTwitchEventSub: mockEventSub }));
-		jest.doMock('../../src/EventSub/retryWorker', () => ({ startRetryWorker: mockRetryWorker }));
-		jest.doMock('../../src/chat', () => ({ initializeChat: mockChat }));
+		jest.doMock('../../src/EventSubEvents', () => ({
+			initializeTwitchEventSub: mockEventSub,
+			shutdownTwitchEventSub: mockShutdownEventSub,
+		}));
+		jest.doMock('../../src/EventSub/retryWorker', () => ({
+			startRetryWorker: mockRetryWorker,
+			stopRetryWorker: mockStopRetryWorker,
+		}));
+		jest.doMock('../../src/chat', () => ({ initializeChat: mockChat, shutdownChat: mockShutdownChat }));
 		jest.doMock('../../src/util/monitorBroadcaster', () => ({ setBroadcaster: jest.fn() }));
 		jest.doMock('../../src/Handlers/errorHandler', () => ({
 			__esModule: true, default: jest.fn(() => ({ initialize: jest.fn() })),
@@ -169,5 +195,55 @@ describe('Electron startup integration flags', () => {
 		expect(options?.localAdminToken).toMatch(/^[a-f0-9]{64}$/);
 		expect(registerAdminProxy).toHaveBeenCalledWith(expect.any(Number), options?.localAdminToken);
 		expect(mockListen).toHaveBeenCalledWith(expect.any(Number), '127.0.0.1', expect.any(Function));
+	});
+
+	it('waits for retry worker, EventSub, and chat cleanup before allowing Electron to quit', async () => {
+		process.env.ENABLE_CHAT = 'true';
+		process.env.ENABLE_EVENTSUB = 'true';
+		let resolveRetryStop!: () => void;
+		let resolveEventSubStop!: () => void;
+		let resolveChatStop!: () => void;
+		mockStopRetryWorker.mockReturnValue(new Promise<void>(resolve => { resolveRetryStop = resolve; }));
+		mockShutdownEventSub.mockReturnValue(new Promise<void>(resolve => { resolveEventSubStop = resolve; }));
+		mockShutdownChat.mockReturnValue(new Promise<void>(resolve => { resolveChatStop = resolve; }));
+		let resolveListen: () => void = () => undefined;
+		const listening = new Promise<void>(resolve => { resolveListen = resolve; });
+		mockListen.mockImplementation(() => resolveListen());
+
+		await import('../../electron/main');
+		await listening;
+		const beforeQuit = appHandlers.get('before-quit');
+		expect(beforeQuit).toEqual(expect.any(Function));
+		const firstQuitEvent = { preventDefault: jest.fn() };
+		beforeQuit?.(firstQuitEvent);
+
+		expect(firstQuitEvent.preventDefault).toHaveBeenCalledTimes(1);
+		expect(mockStopRetryWorker).toHaveBeenCalledTimes(1);
+		expect(mockShutdownEventSub).not.toHaveBeenCalled();
+		expect(mockShutdownChat).not.toHaveBeenCalled();
+		expect(mockAppQuit).not.toHaveBeenCalled();
+
+		const duplicateQuitEvent = { preventDefault: jest.fn() };
+		beforeQuit?.(duplicateQuitEvent);
+		expect(duplicateQuitEvent.preventDefault).toHaveBeenCalledTimes(1);
+		expect(mockStopRetryWorker).toHaveBeenCalledTimes(1);
+
+		resolveRetryStop();
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(mockShutdownEventSub).toHaveBeenCalledTimes(1);
+		expect(mockShutdownChat).not.toHaveBeenCalled();
+
+		resolveEventSubStop();
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(mockShutdownChat).toHaveBeenCalledTimes(1);
+		expect(mockAppQuit).not.toHaveBeenCalled();
+
+		resolveChatStop();
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(mockAppQuit).toHaveBeenCalledTimes(1);
+
+		const finalQuitEvent = { preventDefault: jest.fn() };
+		beforeQuit?.(finalQuitEvent);
+		expect(finalQuitEvent.preventDefault).not.toHaveBeenCalled();
 	});
 });

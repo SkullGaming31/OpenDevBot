@@ -1,4 +1,4 @@
-import { attemptResubscribe } from '../src/EventSub/retryWorker';
+import { attemptResubscribe, startRetryWorker, stopRetryWorker } from '../src/EventSub/retryWorker';
 import axios from 'axios';
 
 jest.mock('../src/EventSub/retryManager', () => ({
@@ -42,6 +42,10 @@ describe('retryWorker.attemptResubscribe', () => {
 		mockedAxios.get.mockResolvedValue({ data: { data: [] } });
 	});
 
+	afterEach(() => {
+		jest.useRealTimers();
+	});
+
 	test('marks failed when no token present', async () => {
 		TokenModel.findOne.mockImplementation(() => ({ lean: jest.fn().mockResolvedValue(null) }));
 		const rec: any = { subscriptionId: 'sub1', authUserId: '123', attempts: 1 };
@@ -74,5 +78,15 @@ describe('retryWorker.attemptResubscribe', () => {
 		expect(retryManager.remove).toHaveBeenCalledWith('bot-sub', String(openDevBotID));
 		expect(TokenModel.findOne).not.toHaveBeenCalled();
 		expect(esEvents.createSubscriptionsForAuthUser).not.toHaveBeenCalled();
+	});
+
+	test('stops and awaits the polling loop without waiting for the next poll interval', async () => {
+		jest.useFakeTimers();
+		const worker = startRetryWorker();
+		await Promise.resolve();
+
+		await stopRetryWorker();
+		await expect(worker).resolves.toBeUndefined();
+		expect(jest.getTimerCount()).toBe(0);
 	});
 });

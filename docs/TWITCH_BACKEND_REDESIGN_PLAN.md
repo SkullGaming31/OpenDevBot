@@ -1,6 +1,6 @@
 # Native Twitch Backend Redesign
 
-**Status:** Proposed
+**Status:** Completed
 **Scope:** Replace Twurple throughout OpenDevBot with a first-party Twitch integration.
 
 ## Goal
@@ -75,9 +75,10 @@ Introduce a small first-party Twitch integration boundary with normalized applic
 
 ## Pull request scope checklist
 
-- [ ] Add app-owned Twitch contracts and native OAuth/Helix client.
-- [ ] Add native IRC chat transport and migrate chat consumers.
-- [ ] Add native EventSub transport and migrate subscription/event handling.
-- [ ] Preserve OAuth, token/subscription storage, flags, and existing feature behavior.
-- [ ] Remove Twurple imports, mocks, dependencies, and outdated user-facing references.
-- [ ] Add/update transport and service tests; record typecheck, build, and Jest results.
+- [X] Add app-owned Twitch contracts and native OAuth/Helix client.
+- [X] Add native IRC chat transport and migrate chat consumers.
+- [X] Add native EventSub transport and migrate subscription/event handling.
+- [X] Preserve OAuth, token/subscription storage, flags, and existing feature behavior.
+- [X] Remove Twurple imports, mocks, dependencies, and outdated user-facing references.
+- [X] Add/update transport and service tests; record typecheck, build, and Jest results.
+- [X] Respect Twitch rate-limit wait headers without retrying before Retry-After or reset windows; cover 429 handling with tests.

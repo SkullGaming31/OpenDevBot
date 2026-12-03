@@ -16,9 +16,9 @@ import { registerAdminProxy } from './adminProxy';
 import { registerTwitchSignupHandler } from './twitchSignup';
 import { registerLogsBridge } from './logsBridge';
 import { initializeConstants } from '../src/util/constants';
-import { initializeTwitchEventSub } from '../src/EventSubEvents';
-import { startRetryWorker } from '../src/EventSub/retryWorker';
-import { initializeChat } from '../src/chat';
+import { initializeTwitchEventSub, shutdownTwitchEventSub } from '../src/EventSubEvents';
+import { startRetryWorker, stopRetryWorker } from '../src/EventSub/retryWorker';
+import { initializeChat, shutdownChat } from '../src/chat';
 import { setBroadcaster } from '../src/util/monitorBroadcaster';
 import ErrorHandler from '../src/Handlers/errorHandler';
 import { deleteAllInjuries, deleteExpiredInjuries } from '../src/services/injuryCleanup';
@@ -207,4 +207,33 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
 	if (process.platform !== 'darwin') app.quit();
+});
+
+let shutdownStarted = false;
+let allowQuit = false;
+app.on('before-quit', (event) => {
+	if (allowQuit) return;
+	event.preventDefault();
+	if (shutdownStarted) return;
+	shutdownStarted = true;
+
+	void (async () => {
+		const cleanupSteps: Array<[string, () => Promise<void>]> = [
+			['EventSub retry worker', stopRetryWorker],
+			['EventSub listener', shutdownTwitchEventSub],
+			['chat client', shutdownChat],
+		];
+		for (const [service, cleanup] of cleanupSteps) {
+			try {
+				await cleanup();
+			} catch (error) {
+				logger.error(
+					`Failed to stop ${service} during Electron shutdown`,
+					error instanceof Error ? error : new Error(String(error)),
+				);
+			}
+		}
+		allowQuit = true;
+		app.quit();
+	})();
 });

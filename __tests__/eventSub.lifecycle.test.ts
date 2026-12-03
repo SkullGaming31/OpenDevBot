@@ -218,6 +218,18 @@ describe('EventSub listener lifecycle and handlers', () => {
 		expect(logger.error).toHaveBeenCalledWith('Socket disconnected for user user-1', expect.any(Error));
 	});
 
+	test('stops the EventSub listener and prevents recreating it during shutdown', async () => {
+		const { getEventSubs, shutdownTwitchEventSub } = await loadModule();
+		const listener = await getEventSubs();
+
+		await shutdownTwitchEventSub();
+
+		expect(listener.stop).toHaveBeenCalledTimes(1);
+		await expect(getEventSubs()).rejects.toThrow('Cannot create an EventSub listener after shutdown has started');
+		await expect(shutdownTwitchEventSub()).resolves.toBeUndefined();
+		expect(listenerInstances).toHaveLength(1);
+	});
+
 	test('reloads one listener with functional handlers and coalesces concurrent reloads', async () => {
 		const { initializeTwitchEventSub, recreateEventSubs } = await loadModule();
 		await initializeTwitchEventSub();
