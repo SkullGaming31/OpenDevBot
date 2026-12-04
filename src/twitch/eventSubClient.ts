@@ -49,8 +49,32 @@ export interface EventSubSubscriptionRemovalResult {
 	errors: Array<{ subscriptionId?: string; error: string }>;
 }
 
-const EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=30';
+const EVENTSUB_URL = new URL('wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=30');
 const KEEPALIVE_GRACE_MS = 2000;
+
+function getTwitchReconnectUrl(value: string): URL | null {
+	let reconnectUrl: URL;
+	try {
+		reconnectUrl = new URL(value);
+	} catch {
+		return null;
+	}
+	if (
+		reconnectUrl.protocol !== 'wss:' ||
+		reconnectUrl.hostname !== 'eventsub.wss.twitch.tv' ||
+		reconnectUrl.port !== '' ||
+		reconnectUrl.username !== '' ||
+		reconnectUrl.password !== '' ||
+		!['/', '/ws'].includes(reconnectUrl.pathname) ||
+		reconnectUrl.hash !== ''
+	) {
+		return null;
+	}
+	const trustedUrl = new URL('wss://eventsub.wss.twitch.tv');
+	trustedUrl.pathname = reconnectUrl.pathname;
+	trustedUrl.search = reconnectUrl.search;
+	return trustedUrl;
+}
 
 /** Stable key for deduplicating registrations with equivalent conditions. */
 function registrationKey(type: string, condition: Record<string, string>): string {
@@ -209,7 +233,7 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 		return true;
 	}
 
-	private open(url: string, reconnecting: boolean): void {
+	private open(url: URL, reconnecting: boolean): void {
 		if (!this.started) return;
 		let socket: WebSocket;
 		try {
@@ -285,11 +309,13 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 		if (kind === 'session_keepalive') return;
 		if (kind === 'session_reconnect') {
 			const reconnectUrl = message.payload?.session?.reconnect_url;
-			if (!reconnectUrl) {
+			const trustedReconnectUrl = reconnectUrl ? getTwitchReconnectUrl(reconnectUrl) : null;
+			if (!trustedReconnectUrl) {
+				logger.warn('Ignoring invalid Twitch EventSub reconnect URL');
 				this.scheduleReconnect();
 				return;
 			}
-			this.open(reconnectUrl, true);
+			this.open(trustedReconnectUrl, true);
 			return;
 		}
 		if (kind === 'session_revoke') {

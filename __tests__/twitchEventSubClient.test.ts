@@ -7,8 +7,10 @@ type MockSocketEvent = { data?: string; code?: number };
 class FakeWebSocket {
 	static instances: FakeWebSocket[] = [];
 	readonly listeners = new Map<string, Array<(event: MockSocketEvent) => void>>();
+	readonly url: string;
 
-	constructor(readonly url: string) {
+	constructor(url: string | URL) {
+		this.url = String(url);
 		FakeWebSocket.instances.push(this);
 	}
 
@@ -293,6 +295,55 @@ describe('native Twitch EventSub client', () => {
 		expect(close).not.toHaveBeenCalled();
 		jest.advanceTimersByTime(1);
 		expect(close).toHaveBeenCalledTimes(1);
+		listener.stop();
+	});
+
+	test('reconnects only to the trusted Twitch EventSub WebSocket origin', async () => {
+		const api = {
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
+			createEventSubSubscription: jest.fn(),
+		} as unknown as TwitchApiClient;
+		const listener = new TwitchEventSubClient(api);
+		await listener.onChannelCheer('31124455', jest.fn());
+		listener.start();
+		const originalSocket = FakeWebSocket.instances[0];
+		originalSocket.emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'session_reconnect' },
+				payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv/ws?session=test' } },
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(FakeWebSocket.instances).toHaveLength(2);
+		expect(FakeWebSocket.instances[1].url).toBe('wss://eventsub.wss.twitch.tv/ws?session=test');
+		listener.stop();
+	});
+
+	test.each([
+		'https://eventsub.wss.twitch.tv/ws?session=test',
+		'wss://eventsub.wss.twitch.tv.attacker.example/ws?session=test',
+		'wss://attacker.example/ws?session=test',
+		'wss://user@eventsub.wss.twitch.tv/ws?session=test',
+		'wss://eventsub.wss.twitch.tv:8443/ws?session=test',
+	])('rejects untrusted EventSub reconnect URL %s', async reconnectUrl => {
+		const api = {
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
+			createEventSubSubscription: jest.fn(),
+		} as unknown as TwitchApiClient;
+		const listener = new TwitchEventSubClient(api);
+		await listener.onChannelCheer('31124455', jest.fn());
+		listener.start();
+		FakeWebSocket.instances[0].emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'session_reconnect' },
+				payload: { session: { reconnect_url: reconnectUrl } },
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(FakeWebSocket.instances).toHaveLength(1);
+		expect(logger.warn).toHaveBeenCalledWith('Ignoring invalid Twitch EventSub reconnect URL');
 		listener.stop();
 	});
 

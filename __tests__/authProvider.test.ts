@@ -1,11 +1,21 @@
 describe('native Twitch token manager', () => {
+	const environment = process.env as Record<string, string | undefined>;
+	const originalClientId = environment.TWITCH_CLIENT_ID;
+	const originalClientSecret = environment.TWITCH_CLIENT_SECRET;
+
 	beforeEach(() => {
 		jest.resetModules();
 		jest.clearAllMocks();
+		environment.TWITCH_CLIENT_ID = 'test-client-id';
+		environment.TWITCH_CLIENT_SECRET = 'test-client-secret';
 	});
 
 	afterEach(() => {
 		jest.restoreAllMocks();
+		if (originalClientId === undefined) delete environment.TWITCH_CLIENT_ID;
+		else environment.TWITCH_CLIENT_ID = originalClientId;
+		if (originalClientSecret === undefined) delete environment.TWITCH_CLIENT_SECRET;
+		else environment.TWITCH_CLIENT_SECRET = originalClientSecret;
 	});
 
 	test('uses the configured bot token for chat credentials', async () => {
