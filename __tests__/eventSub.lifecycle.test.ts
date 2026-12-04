@@ -16,6 +16,8 @@ describe('EventSub listener lifecycle and handlers', () => {
 	let getExistingChatClient: jest.Mock;
 	let initializeConstants: jest.Mock;
 	let sleep: jest.Mock;
+	let grantCheckInWallet: jest.Mock;
+	let channelModel: { findOne: jest.Mock };
 	const environment = process.env as Record<string, string | undefined>;
 
 	function deferred<T>() {
@@ -30,6 +32,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 		listenerInstances = [];
 		SubscriptionModel = {
 			findOne: jest.fn().mockResolvedValue(null),
+			find: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
 			updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(undefined) }),
 			findOneAndDelete: jest.fn().mockResolvedValue(null),
 			deleteMany: jest.fn().mockResolvedValue(undefined),
@@ -40,6 +43,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 		};
 		apiClient = {
 			chat: { sendAnnouncement: jest.fn().mockResolvedValue(undefined) },
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [] }),
 		};
 		chatClient = {
 			say: jest.fn().mockResolvedValue(undefined),
@@ -57,6 +61,8 @@ describe('EventSub listener lifecycle and handlers', () => {
 		lurkingUsers = new Set(['viewer']);
 		initializeConstants = jest.fn().mockResolvedValue(undefined);
 		sleep = jest.fn().mockResolvedValue(undefined);
+		grantCheckInWallet = jest.fn().mockResolvedValue(true);
+		channelModel = { findOne: jest.fn() };
 
 		class MockEventSubWsListener {
 			start = jest.fn();
@@ -83,7 +89,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 			}
 		}
 
-		jest.doMock('@twurple/eventsub-ws', () => ({ EventSubWsListener: MockEventSubWsListener }));
+		jest.doMock('../src/twitch/eventSubClient', () => ({ TwitchEventSubClient: MockEventSubWsListener }));
 		apiClient.channels = { getChannelInfoById: jest.fn().mockResolvedValue({ gameId: 'game-1' }) };
 		jest.doMock('../src/api/userApiClient', () => ({ getUserApi: jest.fn().mockResolvedValue(apiClient) }));
 		jest.doMock('../src/chat', () => ({ getExistingChatClient }));
@@ -108,8 +114,9 @@ describe('EventSub listener lifecycle and handlers', () => {
 		jest.doMock('../src/database/models/LurkModel', () => ({
 			LurkMessageModel: { deleteMany: jest.fn().mockResolvedValue(undefined) },
 		}));
-		jest.doMock('../src/database/models/channel', () => ({ __esModule: true, default: { findOne: jest.fn() } }));
+		jest.doMock('../src/database/models/channel', () => ({ __esModule: true, default: channelModel }));
 		jest.doMock('../src/services/balanceAdapter', () => ({ creditWallet: jest.fn().mockResolvedValue(undefined) }));
+		jest.doMock('../src/services/economyService', () => ({ grantChannelPointsWalletReward: grantCheckInWallet }));
 		jest.doMock('../src/database/models/followMessages', () => ({ __esModule: true, default: { findOne: jest.fn() } }));
 		return import('../src/EventSubEvents');
 	};
@@ -152,6 +159,29 @@ describe('EventSub listener lifecycle and handlers', () => {
 		expect(retryManager.markSucceeded).toHaveBeenCalledWith('sub-1', 'user-1');
 	});
 
+	test('removes local subscription rows no longer present in Twitch', async () => {
+		const { getEventSubs } = await loadModule();
+		SubscriptionModel.find.mockReturnValue({
+			lean: jest.fn().mockResolvedValue([
+				{ subscriptionId: 'stale-sub', authUserId: 'user-1' },
+				{ subscriptionId: 'active-sub', authUserId: 'user-1' },
+			]),
+		});
+		apiClient.listEventSubSubscriptions.mockResolvedValue({
+			data: [{ id: 'active-sub' }],
+		});
+		await getEventSubs();
+
+		await handlers.onUserSocketConnect('user-1');
+
+		expect(SubscriptionModel.find).toHaveBeenCalledWith({ authUserId: 'user-1' });
+		expect(SubscriptionModel.findOneAndDelete).toHaveBeenCalledTimes(1);
+		expect(SubscriptionModel.findOneAndDelete).toHaveBeenCalledWith({
+			subscriptionId: 'stale-sub',
+			authUserId: 'user-1',
+		});
+	});
+
 	test('treats an existing subscription as idempotent and does not overwrite it', async () => {
 		const { getEventSubs } = await loadModule();
 		SubscriptionModel.findOne.mockResolvedValue({ subscriptionId: 'sub-1' });
@@ -191,6 +221,18 @@ describe('EventSub listener lifecycle and handlers', () => {
 		expect(listener.stop).not.toHaveBeenCalled();
 		expect(listener.callbacks.onChannelFollow).toBe(followHandler);
 		expect(logger.error).toHaveBeenCalledWith('Socket disconnected for user user-1', expect.any(Error));
+	});
+
+	test('stops the EventSub listener and prevents recreating it during shutdown', async () => {
+		const { getEventSubs, shutdownTwitchEventSub } = await loadModule();
+		const listener = await getEventSubs();
+
+		await shutdownTwitchEventSub();
+
+		expect(listener.stop).toHaveBeenCalledTimes(1);
+		await expect(getEventSubs()).rejects.toThrow('Cannot create an EventSub listener after shutdown has started');
+		await expect(shutdownTwitchEventSub()).resolves.toBeUndefined();
+		expect(listenerInstances).toHaveLength(1);
 	});
 
 	test('reloads one listener with functional handlers and coalesces concurrent reloads', async () => {
@@ -655,5 +697,82 @@ describe('EventSub listener lifecycle and handlers', () => {
 		expect(logger.warn).toHaveBeenCalledWith(
 			'No default follow messages found; using built-in follow messages.',
 		);
+	});
+
+	test('grants the fixed wallet amount for Check In without applying the legacy cost-based award', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		enqueueWebhook.mockRejectedValueOnce(new Error('Discord unavailable'));
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-1',
+			user_id: 'viewer-1',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Check In', cost: 500 },
+			user_input: '',
+		});
+
+		expect(grantCheckInWallet).toHaveBeenCalledWith(
+			'redemption-1',
+			'viewer-1',
+			'PixelPilot',
+			'Check In',
+			150,
+		);
+		expect(require('../src/services/balanceAdapter').creditWallet).not.toHaveBeenCalled();
+		expect(channelModel.findOne).not.toHaveBeenCalled();
+		expect(logger.warn).toHaveBeenCalledWith(
+			'Failed to enqueue channel points redemption webhook',
+			expect.any(Error),
+		);
+		expect(broadcast).toHaveBeenCalledWith('eventsub:redemption', {
+			broadcaster: 'canadiendragon',
+			user: 'PixelPilot',
+			reward: 'Check In',
+			cost: 500,
+			message: '',
+		});
+		expect(logger.info).not.toHaveBeenCalledWith('Channel Points Check In reward granted', expect.anything());
+	});
+
+	test('broadcasts a redemption to the monitor even when its wallet payout fails', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		grantCheckInWallet.mockRejectedValueOnce(new Error('SQLite unavailable'));
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-failed-payout',
+			user_id: 'viewer-1',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Check In', cost: 500 },
+			user_input: '',
+		});
+
+		expect(broadcast).toHaveBeenCalledWith('eventsub:redemption', {
+			broadcaster: 'canadiendragon',
+			user: 'PixelPilot',
+			reward: 'Check In',
+			cost: 500,
+			message: '',
+		});
+		expect(logger.error).toHaveBeenCalledWith('Error in channel points redemption handler', expect.any(Error));
+	});
+
+	test('keeps the existing optional cost-based wallet credit for other rewards', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		channelModel.findOne.mockResolvedValue({ channelPointsEnabled: true });
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-2',
+			user_id: 'viewer-2',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Hydrate', cost: 250 },
+			user_input: '',
+		});
+
+		expect(require('../src/services/balanceAdapter').creditWallet)
+			.toHaveBeenCalledWith('viewer-2', 250, 'PixelPilot', '31124455');
+		expect(grantCheckInWallet).not.toHaveBeenCalled();
 	});
 });

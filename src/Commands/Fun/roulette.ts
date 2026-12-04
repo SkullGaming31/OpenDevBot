@@ -1,5 +1,5 @@
-import type { UserIdResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { UserIdResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
@@ -8,6 +8,7 @@ import ChamberStateModel from '../../database/models/roulette';
 import { randomInt } from 'node:crypto';
 import balanceAdapter from '../../services/balanceAdapter';
 import logger from '../../util/logger';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 const MAX_BULLETS = 6;
 const GOLD_MIN = 500;
@@ -91,6 +92,7 @@ const roulette: Command = {
 			} else {
 				// Bullet is not fired, user wins
 				const rewardGold = randomInt(GOLD_MIN, GOLD_MAX + 1); // Random gold reward between 500 and 2500
+				const currencyName = await getEconomyCurrencyName();
 				// Increase bullets in the chamber, cap and then inform the player how many are loaded
 				chamberState.bullets += 1;
 				if (chamberState.bullets > MAX_BULLETS) {
@@ -98,7 +100,7 @@ const roulette: Command = {
 				}
 
 				// Inform the player of the win and current bullets loaded
-				await chatClient.say(channel, `@${msg.userInfo.displayName} survived the gunshot and earned ${rewardGold} gold! Bullets loaded: ${chamberState.bullets}/${MAX_BULLETS}`);
+				await chatClient.say(channel, `@${msg.userInfo.displayName} survived the gunshot and earned ${rewardGold} ${currencyName}! Bullets loaded: ${chamberState.bullets}/${MAX_BULLETS}`);
 
 				// Add gold reward to wallet (legacy UserModel) via adapter helper
 				await balanceAdapter.creditWallet(msg.userInfo.userId ?? msg.userInfo.userName, rewardGold, msg.userInfo.userName, msg.channelId ?? undefined);

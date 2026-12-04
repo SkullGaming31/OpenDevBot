@@ -10,6 +10,9 @@ export interface IDashboardMonitorSettings {
 export interface IDashboardSettings {
 	_id?: string;
 	monitor?: IDashboardMonitorSettings;
+	economy?: {
+		currencyName: string;
+	};
 	createdAt?: Date;
 	updatedAt?: Date;
 }

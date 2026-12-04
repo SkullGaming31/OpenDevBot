@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
 
@@ -22,7 +22,7 @@ const spaceengineers: Command = {
 	execute: async (channel: string, user: string, args: string[], text: string, msg: ChatMessage) => {
 		void user; void args; void text; void msg;
 		const chatClient = await getChatClient();
-		if (channel !== '#canadiendragon') return;
+		if (channel !== 'canadiendragon') return;
 
 		await chatClient.say(channel, spaceEngineersDescription);
 	}

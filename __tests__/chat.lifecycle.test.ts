@@ -53,8 +53,8 @@ describe('chat lifecycle and message handling', () => {
 		};
 		broadcast = jest.fn();
 
-		jest.doMock('@twurple/chat', () => ({
-			ChatClient: jest.fn(() => chatClient),
+		jest.doMock('../src/twitch/chatClient', () => ({
+			TwitchChatClient: jest.fn(() => chatClient),
 		}));
 		jest.doMock('fs', () => ({
 			...jest.requireActual('fs'),
@@ -95,6 +95,7 @@ describe('chat lifecycle and message handling', () => {
 		expect(chatClient.connect).toHaveBeenCalledTimes(1);
 		expect(chatClient.reconnect).toHaveBeenCalledTimes(1);
 		expect(joinedChannels.has('opendevbot')).toBe(false);
+		expect(joinedChannels.has('firstchannel')).toBe(true);
 
 		await jest.advanceTimersByTimeAsync(2000);
 		expect(chatClient.join).toHaveBeenCalledWith('firstchannel');

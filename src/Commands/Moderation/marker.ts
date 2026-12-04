@@ -1,5 +1,5 @@
-import type { HelixChannelEditor, UserIdResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { HelixChannelEditor, UserIdResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import axios from 'axios';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';

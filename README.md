@@ -83,7 +83,7 @@ is not currently supported.
 
 ### Built With
 
-* [Twurple](https://twurple.js.org/)
+* Node.js built-in `fetch`, TLS, and WebSocket APIs for first-party Twitch integration
 * [Express.js](https://expressjs.com/)
 * [discord.js](https://discord.js.org/) for Discord webhook notifications
 * Node.js built-in SQLite for local persistence
@@ -299,7 +299,7 @@ Other Projects: [Projects](https://github.com/SkullGaming31?tab=repositories)
 <!-- ACKNOWLEDGMENTS -->
 ## Acknowledgments
 
-* [Twurple](https://twurple.js.org/) Twitch Library
+* Twitch for the Helix API, IRC chat, and EventSub protocols
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 

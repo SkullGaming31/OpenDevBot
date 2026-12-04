@@ -1,4 +1,5 @@
 import BankAccount from '../src/database/models/bankAccount';
+import ChannelPointsRedemptionGrant from '../src/database/models/channelPointsRedemption';
 import MarketplaceItem from '../src/database/models/marketplaceItem';
 import TransactionLog from '../src/database/models/transactionLog';
 import { closeSqliteDatabase, getSqliteDatabase, openSqliteDatabase } from '../src/database/sqliteConnection';
@@ -6,6 +7,7 @@ import {
 	buyItem,
 	deposit,
 	EconomyError,
+	grantChannelPointsWalletReward,
 	getOrCreateAccount,
 	transfer,
 	withdraw,
@@ -56,6 +58,42 @@ describe('economyService', () => {
 		const account = await withdraw('user-1', 5);
 
 		expect(account.balance).toEqual({ bank: 15, wallet: 0 });
+	});
+
+	test('credits a channel-points reward once per redemption and records it', async () => {
+		await expect(grantChannelPointsWalletReward('redemption-1', 'user-1', 'Viewer', 'Check In', 150))
+			.resolves.toBe(true);
+		await expect(grantChannelPointsWalletReward('redemption-1', 'user-1', 'Viewer', 'Check In', 150))
+			.resolves.toBe(false);
+
+		expect((await BankAccount.findOne({ userId: 'user-1' }))?.balance).toEqual({ bank: 0, wallet: 150 });
+		expect(await ChannelPointsRedemptionGrant.countDocuments({ redemptionId: 'redemption-1' })).toBe(1);
+		expect(await TransactionLog.findOne({ type: 'reward' })).toMatchObject({
+			to: 'user-1',
+			amount: 150,
+			meta: { source: 'twitch_channel_points', redemptionId: 'redemption-1', rewardTitle: 'Check In' },
+		});
+	});
+
+	test('preserves a legacy numeric bank balance when awarding a wallet reward', async () => {
+		getSqliteDatabase().prepare(
+			'INSERT INTO application_documents (collection, id, document) VALUES (?, ?, ?)',
+		).run(
+			'BankAccount',
+			'legacy-account',
+			JSON.stringify({ _id: 'legacy-account', userId: 'legacy-user', username: 'LegacyViewer', balance: 75 }),
+		);
+
+		await grantChannelPointsWalletReward('redemption-legacy', 'legacy-user', 'LegacyViewer', 'Check In', 150);
+
+		expect((await BankAccount.findOne({ userId: 'legacy-user' }))?.balance).toEqual({ bank: 75, wallet: 150 });
+	});
+
+	test('rejects invalid channel-points reward grants', async () => {
+		await expect(grantChannelPointsWalletReward('', 'user-1', 'Viewer', 'Check In', 150))
+			.rejects.toBeInstanceOf(EconomyError);
+		await expect(grantChannelPointsWalletReward('redemption-2', 'user-1', 'Viewer', 'Check In', 0))
+			.rejects.toBeInstanceOf(EconomyError);
 	});
 
 	test('transfer debits and credits accounts atomically', async () => {

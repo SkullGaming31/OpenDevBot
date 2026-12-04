@@ -1,4 +1,4 @@
-import { HelixChannel, HelixGame, HelixUser, UserIdResolvable } from '@twurple/api/lib';
+import type { HelixChannel, HelixGame, HelixUser, UserIdResolvable } from '../twitch/types';
 import { getUserApi } from '../api/userApiClient';
 import { TokenModel, ITwitchToken } from '../database/models/tokenModel';
 import logger from './logger';

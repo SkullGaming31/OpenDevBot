@@ -1,9 +1,8 @@
-import axios from 'axios';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { ITwitchToken, TokenModel } from '../database/models/tokenModel';
-import { limiter } from './util';
+import { TokenModel } from '../database/models/tokenModel';
+import { limiter, sleep } from './util';
 import logger from './logger';
 import { metricsHandler, healthHandler, readyHandler, getDbHealth } from '../monitoring/metrics';
 import crypto from 'crypto';
@@ -31,6 +30,7 @@ const EVENTSUB_MAX_ATTEMPTS = 6;
  */
 export default function createApp(options: { publicDir?: string; localAdminToken?: string } = {}): express.Application {
 	const app = express();
+	const pendingTwitchOAuthStates = new Map<string, { type: 'user' | 'bot'; expiresAt: number }>();
 	const publicDir = options.publicDir || path.join(process.cwd(), 'public');
 	const resolveEconomyAccountNames = createEconomyAccountNameResolver();
 
@@ -59,6 +59,12 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		// Basic sanitization: disallow suspicious control characters and limit length
 		if (s.length > 100) return undefined;
 		return s;
+	}
+
+	async function findTwitchAccountForChannel(channel: string) {
+		const login = channel.trim().replace(/^#/, '').toLowerCase();
+		const tokens = await TokenModel.find({}).lean();
+		return tokens.find((token) => String(token.login ?? '').toLowerCase() === login);
 	}
 
 	// A minimal chat client interface used to avoid `any` casts when calling
@@ -108,11 +114,12 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	// Admin endpoints: list / join / part channels dynamically
 	app.get('/api/v1/chat/channels', requireAdmin, async (_req, res) => {
 		try {
-			const { joinedChannels } = await import('../chat');
+			const { joinedChannels, getExistingChatClient } = await import('../chat');
+			const chatClientInitialized = typeof getExistingChatClient === 'function' && !!getExistingChatClient();
 			// If the in-memory cache is empty (e.g., chat subsystem not initialized
 			// yet), fall back to returning usernames from the token store so the
 			// admin UI still shows configured channels.
-			if (!joinedChannels || joinedChannels.size === 0) {
+			if ((!joinedChannels || joinedChannels.size === 0) && !chatClientInitialized) {
 				try {
 					const { getUsernamesFromDatabase } = await import('../database/tokenStore');
 					const users = await getUsernamesFromDatabase();
@@ -189,11 +196,14 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				for (const credential of credentials) {
 					const body = new URLSearchParams({ client_id: clientId, token: credential });
 					try {
-						await axios.post('https://id.twitch.tv/oauth2/revoke', body, {
+						const response = await fetch('https://id.twitch.tv/oauth2/revoke', {
+							method: 'POST',
 							headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+							body,
 						});
-					} catch {
-						logger.warn('Twitch token revocation failed for user', userId);
+						if (!response.ok) throw new Error(`Twitch OAuth revoke failed (${response.status})`);
+					} catch (error) {
+						logger.warn('Twitch token revocation failed for user', userId, error);
 						return res.status(502).json({ error: 'Twitch did not revoke all credentials; the local token was kept' });
 					}
 				}
@@ -201,6 +211,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 
 			const removed = await TokenModel.findOneAndDelete({ user_id: userId }).exec();
 			if (!removed) return res.status(404).json({ error: 'Twitch account not found' });
+			await (await import('../auth/authProvider')).reloadUserToken(userId);
 
 			try {
 				await refreshServicesAfterTokenChange(userId);
@@ -231,14 +242,11 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	app.get('/api/v1/admin/status', requireAdmin, async (_req, res) => {
 		try {
 			let chatConnected = false;
-			if (isIntegrationEnabled('ENABLE_CHAT')) {
-				try {
-					const { getChatClient } = await import('../chat');
-					const client = await getChatClient();
-					chatConnected = !!(client as unknown as { isConnected?: boolean } | undefined)?.isConnected;
-				} catch {
-					logger.debug('Chat client not initialized for admin status');
-				}
+			try {
+				const { getExistingChatClient } = await import('../chat');
+				chatConnected = !!getExistingChatClient()?.isConnected;
+			} catch {
+				logger.debug('Chat client not initialized for admin status');
 			}
 
 			return res.json({
@@ -350,7 +358,20 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		try {
 			const { joinChannel } = await import('../chat');
 			await joinChannel(username);
-			return res.json({ ok: true, joined: username });
+			let eventSubError: string | undefined;
+			if (isIntegrationEnabled('ENABLE_EVENTSUB')) {
+				try {
+					const account = await findTwitchAccountForChannel(username);
+					if (account) {
+						const { resumeEventSubsForAuthUser } = await import('../EventSubEvents');
+						await resumeEventSubsForAuthUser(String(account.user_id));
+					}
+				} catch (error) {
+					eventSubError = error instanceof Error ? error.message : String(error);
+					logger.error(`Failed to resume EventSub subscriptions for ${username}`, error as Error);
+				}
+			}
+			return res.json({ ok: true, joined: username, ...(eventSubError ? { eventSubError } : {}) });
 		} catch (e) {
 			logger.error('Admin join failed', e as Error);
 			return res.status(500).json({ error: 'failed to join' });
@@ -382,9 +403,20 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			const retryMap = new Map<string, RetryRecord | null>();
 			for (const r of retries) retryMap.set(`${r.subscriptionId}:${r.authUserId}`, r);
 			// Collect unique keys from both sets
-			const keys = new Map<string, { subscriptionId: string; authUserId: string }>();
-			for (const s of subs) keys.set(`${s.subscriptionId}:${s.authUserId}`, { subscriptionId: s.subscriptionId, authUserId: s.authUserId });
-			for (const r of retries) keys.set(`${r.subscriptionId}:${r.authUserId}`, { subscriptionId: r.subscriptionId, authUserId: r.authUserId });
+			const keys = new Map<string, { subscriptionId: string; authUserId: string; type?: string }>();
+			for (const s of subs) {
+				keys.set(`${s.subscriptionId}:${s.authUserId}`, {
+					subscriptionId: s.subscriptionId,
+					authUserId: s.authUserId,
+					type: s.type,
+				});
+			}
+			for (const r of retries) {
+				const key = `${r.subscriptionId}:${r.authUserId}`;
+				if (!keys.has(key) && r.status !== 'succeeded') {
+					keys.set(key, { subscriptionId: r.subscriptionId, authUserId: r.authUserId });
+				}
+			}
 			const items: Array<Record<string, unknown>> = [];
 			for (const [k, v] of keys) {
 				const present = subs.some(s => s.subscriptionId === v.subscriptionId && s.authUserId === v.authUserId);
@@ -392,12 +424,98 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				const r = retry as RetryRecord | null;
 				const rawAttempts = r && typeof r.attempts === 'number' ? r.attempts : 0;
 				const attempts = Math.min(rawAttempts, EVENTSUB_MAX_ATTEMPTS);
-				items.push({ subscriptionId: v.subscriptionId, authUserId: v.authUserId, present, retryStatus: r ? r.status : 'none', attempts, rawAttempts, lastError: r ? r.lastError : null, nextRetryAt: r ? r.nextRetryAt : null });
+				items.push({ subscriptionId: v.subscriptionId, authUserId: v.authUserId, type: v.type ?? null, present, retryStatus: r ? r.status : 'none', attempts, rawAttempts, lastError: r ? r.lastError : null, nextRetryAt: r ? r.nextRetryAt : null });
 			}
 			return res.json({ total: items.length, items });
 		} catch (e) {
 			logger.error('Failed to list EventSub subscriptions', e as Error);
 			return res.status(500).json({ error: 'failed' });
+		}
+	});
+
+	app.post('/api/v1/admin/eventsubs/reset', requireAdmin, async (_req, res) => {
+		type ResetFailure = { authUserId: string; subscriptionId?: string; operation?: string; error: string };
+		let deleted = 0;
+		const errors: ResetFailure[] = [];
+
+		try {
+			const { SubscriptionModel } = await import('../database/models/eventSubscriptions');
+			const { RetryModel } = await import('../EventSub/retryModel');
+			const { getUserApi } = await import('../api/userApiClient');
+			const [tokens, subscriptions, retries] = await Promise.all([
+				TokenModel.find({}).lean(),
+				SubscriptionModel.find({}).lean(),
+				RetryModel.find({}).lean(),
+			]);
+			const authUserIds = new Set<string>();
+			for (const token of tokens) if (token.user_id) authUserIds.add(String(token.user_id));
+			for (const subscription of subscriptions) if (subscription.authUserId) authUserIds.add(subscription.authUserId);
+			for (const retry of retries) if (retry.authUserId) authUserIds.add(retry.authUserId);
+
+			const api = await getUserApi();
+			for (const authUserId of authUserIds) {
+				try {
+					const { data } = await api.listEventSubSubscriptions(authUserId);
+					let accountFailed = false;
+					for (const subscription of data) {
+						try {
+							await api.deleteEventSubSubscription(subscription.id, authUserId);
+							await SubscriptionModel.findOneAndDelete({
+								subscriptionId: subscription.id,
+								authUserId,
+							});
+							await RetryModel.findOneAndDelete({
+								subscriptionId: subscription.id,
+								authUserId,
+							});
+							deleted++;
+							await sleep(100);
+						} catch (error) {
+							accountFailed = true;
+							const message = error instanceof Error ? error.message : String(error);
+							errors.push({ authUserId, subscriptionId: subscription.id, error: message });
+							logger.error(`Failed to delete Twitch EventSub subscription ${subscription.id} for user ${authUserId}`, error as Error);
+						}
+					}
+					if (!accountFailed) {
+						await SubscriptionModel.deleteMany({ authUserId });
+						await RetryModel.deleteMany({ authUserId });
+					}
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					errors.push({ authUserId, operation: 'list', error: message });
+					logger.error(`Failed to list Twitch EventSub subscriptions for user ${authUserId}`, error as Error);
+				}
+			}
+
+			let restarted = false;
+			if (isIntegrationEnabled('ENABLE_EVENTSUB')) {
+				try {
+					const { recreateEventSubs } = await import('../EventSubEvents');
+					await recreateEventSubs();
+					restarted = true;
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					errors.push({ authUserId: '', operation: 'restart', error: message });
+					logger.error('Failed to restart EventSub after subscription reset', error as Error);
+				}
+			}
+
+			return res.status(errors.length ? 207 : 200).json({
+				deleted,
+				failed: errors.length,
+				accounts: authUserIds.size,
+				restarted,
+				errors,
+			});
+		} catch (error) {
+			logger.error('Failed to reset EventSub subscriptions', error as Error);
+			return res.status(500).json({
+				error: 'Failed to reset EventSub subscriptions',
+				details: error instanceof Error ? error.message : String(error),
+				deleted,
+				failed: errors.length,
+			});
 		}
 	});
 
@@ -451,6 +569,31 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			return res.json({ settings });
 		} catch (e) {
 			logger.error('Failed to save dashboard monitor settings', e as Error);
+			return res.status(500).json({ error: 'failed' });
+		}
+	});
+
+	app.get('/api/v1/admin/settings/economy', requireAdmin, async (_req, res) => {
+		try {
+			const { getEconomyCurrencyName } = await import('../services/economyCurrency');
+			return res.json({ currencyName: await getEconomyCurrencyName() });
+		} catch (e) {
+			logger.error('Failed to load economy settings', e as Error);
+			return res.status(500).json({ error: 'failed' });
+		}
+	});
+
+	app.put('/api/v1/admin/settings/economy', requireAdmin, async (req, res) => {
+		try {
+			const currencyName = typeof req.body?.currencyName === 'string' ? req.body.currencyName.trim() : '';
+			if (!currencyName || currencyName.length > 32) {
+				return res.status(400).json({ error: 'currency name must be between 1 and 32 characters' });
+			}
+
+			const { saveEconomyCurrencyName } = await import('../services/economyCurrency');
+			return res.json({ currencyName: await saveEconomyCurrencyName(currencyName) });
+		} catch (e) {
+			logger.error('Failed to save economy settings', e as Error);
 			return res.status(500).json({ error: 'failed' });
 		}
 	});
@@ -783,7 +926,6 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		if (!username) return res.status(400).json({ error: 'username required' });
 		if (!isIntegrationEnabled('ENABLE_CHAT')) return res.status(409).json({ error: 'chat is disabled' });
 		try {
-
 			const { getChatClient, joinedChannels } = await import('../chat');
 			const client = await getChatClient();
 			const normalized = username.startsWith('#') ? username.slice(1) : username;
@@ -796,9 +938,23 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			} else if (typeof ((client as unknown as ChatClientLike).quit) === 'function') {
 				const fn = (client as unknown as ChatClientLike).quit as ((channel: string) => Promise<unknown> | void) | undefined;
 				if (fn) await fn.call(client, normalized);
+			} else {
+				throw new Error('Chat client does not support leaving channels');
 			}
-			try { joinedChannels.delete(normalized); } catch (e) { /* ignore */ }
-			return res.json({ ok: true, parted: normalized });
+			joinedChannels.delete(normalized.toLowerCase());
+			let eventSub: { deleted: number; errors: Array<{ subscriptionId?: string; error: string }> } | undefined;
+			try {
+				const account = await findTwitchAccountForChannel(normalized);
+				if (account) {
+					const { pauseEventSubsForAuthUser } = await import('../EventSubEvents');
+					eventSub = await pauseEventSubsForAuthUser(String(account.user_id));
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				logger.error(`Failed to pause EventSub subscriptions for ${normalized}`, error as Error);
+				eventSub = { deleted: 0, errors: [{ error: message }] };
+			}
+			return res.json({ ok: true, parted: normalized, ...(eventSub ? { eventSub } : {}) });
 		} catch (e) {
 			logger.error('Admin part failed', e as Error);
 			return res.status(500).json({ error: 'failed to part' });
@@ -949,11 +1105,20 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 
 	// Step 1: Redirect to Twitch for authorization. Optional `type` query param selects the scope set.
 	app.get('/api/v1/twitch', (req: express.Request, res: express.Response) => {
-		const type = (req.query.type as string) || 'user';
+		const requestedType = req.query.type;
+		if (requestedType !== undefined && requestedType !== 'user' && requestedType !== 'bot') {
+			return res.status(400).json({ error: 'Invalid Twitch signup type' });
+		}
+		const type = requestedType === 'bot' ? 'bot' : 'user';
+		const now = Date.now();
+		for (const [state, pending] of pendingTwitchOAuthStates) {
+			if (pending.expiresAt <= now) pendingTwitchOAuthStates.delete(state);
+		}
+		const state = crypto.randomBytes(32).toString('hex');
+		pendingTwitchOAuthStates.set(state, { type, expiresAt: now + 10 * 60 * 1000 });
 		logger.debug('Redirect URI:', redirectUri, 'type:', type);
 		const scopes = type === 'bot' ? botScopes : userScopes;
-		const forceVerify = type === 'bot' ? '&force_verify=true' : '';
-		const authorizeUrl = `https://id.twitch.tv/oauth2/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes)}&type=${encodeURIComponent(type)}${forceVerify}`;
+		const authorizeUrl = `https://id.twitch.tv/oauth2/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(state)}&type=${encodeURIComponent(type)}&force_verify=true`;
 		res.redirect(authorizeUrl);
 	});
 
@@ -965,31 +1130,54 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 
 	// Step 2: Handle the OAuth2 callback from Twitch
 	app.get('/api/v1/auth/twitch/callback', async (req: express.Request, res: express.Response) => {
-		const { code } = req.query;
+		const { code, state } = req.query;
 
 		logger.debug('OAuth callback invoked. code present?', !!code, 'redirectUri=', redirectUri);
 
-		if (code) {
+		if (typeof code === 'string' && code) {
 			try {
+				if (typeof state !== 'string') {
+					return res.status(400).json({ error: 'Missing or invalid Twitch sign-in state. Please start signup again.' });
+				}
+				const oauthRequest = pendingTwitchOAuthStates.get(state);
+				pendingTwitchOAuthStates.delete(state);
+				if (!oauthRequest || oauthRequest.expiresAt <= Date.now()) {
+					return res.status(400).json({ error: 'This Twitch sign-in request expired or was already used. Please try again.' });
+				}
 				// Exchange authorization code for access token and refresh token
-				const tokenResponse = await axios.post<ITwitchToken>('https://id.twitch.tv/oauth2/token', null, {
-					params: {
-						client_id: clientId,
-						client_secret: clientSecret,
-						code,
-						grant_type: 'authorization_code',
-						redirect_uri: redirectUri // Use the same redirectUri as before
-					}
+				if (!clientId || !clientSecret || !redirectUri) {
+					throw new Error('Twitch OAuth client ID, secret, and redirect URL must be configured');
+				}
+				const tokenBody = new URLSearchParams({
+					client_id: clientId,
+					client_secret: clientSecret,
+					code,
+					grant_type: 'authorization_code',
+					redirect_uri: redirectUri,
 				});
-
-				type TokenResponseData = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string[] | string; scopes?: string[] | string };
-				const { access_token, refresh_token, expires_in } = tokenResponse.data as TokenResponseData;
+				const tokenResponse = await fetch('https://id.twitch.tv/oauth2/token', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+					body: tokenBody,
+				});
+				const tokenResponseData = await tokenResponse.json() as {
+					access_token?: string;
+					refresh_token?: string;
+					expires_in?: number;
+					scope?: string[] | string;
+					scopes?: string[] | string;
+					message?: string;
+				};
+				if (!tokenResponse.ok) {
+					throw new Error(`Twitch OAuth token exchange failed (${tokenResponse.status}): ${tokenResponseData.message ?? tokenResponse.statusText}`);
+				}
+				const { access_token, refresh_token, expires_in } = tokenResponseData;
 
 				// Normalize scopes returned by Twitch: could be array or space-separated string
-				const returnedScopesRaw = (tokenResponse.data as TokenResponseData).scope || (tokenResponse.data as TokenResponseData).scopes;
+				const returnedScopesRaw = tokenResponseData.scope || tokenResponseData.scopes;
 				const returnedScopes: string[] = Array.isArray(returnedScopesRaw)
 					? returnedScopesRaw
-					: (typeof returnedScopesRaw === 'string' ? returnedScopesRaw.split(' ') : []);
+					: (typeof returnedScopesRaw === 'string' ? returnedScopesRaw.split(/\s+/).filter(Boolean) : []);
 
 				logger.debug('Token Response: ', {
 					has_access_token: !!access_token,
@@ -998,21 +1186,33 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				});
 
 				// Get user ID using the access token
-				const userResponse = await axios.get('https://api.twitch.tv/helix/users', {
+				const userResponse = await fetch('https://api.twitch.tv/helix/users', {
 					headers: {
 						'Authorization': `Bearer ${access_token}`,
 						'Client-Id': clientId
 					}
 				});
-				logger.debug('UserResponse: ', userResponse.data);
+				const userResponseData = await userResponse.json() as { data?: Array<Record<string, unknown>> };
+				if (!userResponse.ok) {
+					throw new Error(`Twitch user lookup failed (${userResponse.status}): ${userResponse.statusText}`);
+				}
+				logger.debug('Twitch user lookup completed');
 
-				const twitchUser = userResponse.data?.data?.[0];
+				const twitchUser = userResponseData.data?.[0];
 				const userId = twitchUser?.id;
 				const username = twitchUser?.login;
-				if (typeof userId !== 'string' || !userId.trim() || typeof username !== 'string' || !username.trim()) {
+				if (!twitchUser || typeof userId !== 'string' || !userId.trim() || typeof username !== 'string' || !username.trim()) {
 					throw new Error('Twitch user response did not include a valid user identity');
 				}
-				const broadcaster_type = twitchUser.broadcaster_type || 'streamer';
+				const botUserId = String(process.env.OPENDEVBOT_ID || process.env.OPEN_DEV_BOT_ID || '659523613');
+				const actualType = userId === botUserId ? 'bot' : 'user';
+				if (actualType !== oauthRequest.type) {
+					return res.status(409).json({
+						error: `Wrong Twitch account: this was a ${oauthRequest.type} signup, but Twitch authorized the ${actualType} account (${username}). Switch Twitch accounts and try again. No token was saved.`,
+					});
+				}
+				const broadcaster_type = typeof twitchUser.broadcaster_type === 'string' && twitchUser.broadcaster_type
+					? twitchUser.broadcaster_type : 'streamer';
 				// store seconds
 				const obtainmentTimestamp = Math.floor(Date.now() / 1000);
 
@@ -1023,7 +1223,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 							login: username,
 							access_token: access_token ?? '',
 							refresh_token: refresh_token ?? '',
-							scope: returnedScopes.length > 0 ? returnedScopes : userScopes.split('+'),
+							scope: returnedScopes.length > 0 ? returnedScopes : userScopes.split(/\s+/).filter(Boolean),
 							expires_in: expires_in ?? 0,
 							obtainmentTimestamp,
 							broadcaster_type
@@ -1034,6 +1234,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				if (!tokenDoc) {
 					throw new Error(`Failed to save Twitch token for user ${userId}`);
 				}
+				await (await import('../auth/authProvider')).reloadUserToken(userId);
 				logger.info('Token Updated for user:', userId, 'login:', username, 'scopes:', tokenDoc.scope);
 
 				// Try to dynamically join the chat client to the newly registered user's channel
@@ -1054,20 +1255,9 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 					scopes: tokenDoc.scope
 				});
 			} catch (error: unknown) {
-				// Try to log axios error response body if present for easier debugging
 				if (error instanceof Error) logger.error('Error during OAuth2 process:', error.message);
 				else logger.error('Error during OAuth2 process:', String(error));
-				const getAxiosResponseData = (e: unknown): unknown | undefined => {
-					if (!e || typeof e !== 'object') return undefined;
-					const rec = e as Record<string, unknown>;
-					const resp = rec['response'] as Record<string, unknown> | undefined;
-					return resp ? resp['data'] : undefined;
-				};
-				const axiosResp = getAxiosResponseData(error);
-				if (axiosResp) {
-					logger.error('Axios response data:', axiosResp);
-				}
-				const details = axiosResp ?? (error instanceof Error ? error.message : String(error));
+				const details = error instanceof Error ? error.message : String(error);
 				return res.status(500).json({ error: 'Error during OAuth2 process', details });
 			}
 		} else {

@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import axios from 'axios';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';

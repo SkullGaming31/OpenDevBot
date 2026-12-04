@@ -9,38 +9,33 @@ jest.mock('../src/api/userApiClient', () => ({
 }));
 
 jest.mock('../src/auth/authProvider', () => ({
-	getChatAuthProvider: async () => ({ /* minimal stub */ }),
+	getChatAuthProvider: async () => ({ getChatCredentials: jest.fn().mockResolvedValue({ accessToken: 'token', login: 'opendevbot' }) }),
 }));
 
 jest.mock('../src/database/tokenStore', () => ({
 	getUsernamesFromDatabase: async () => [],
 }));
 
-// Mock the Twurple ChatClient class with a lightweight stub
-const mockOn = jest.fn();
 const mockConnect = jest.fn();
-const mockJoin = jest.fn();
-const mockReconnect = jest.fn();
-const mockSay = jest.fn();
-const mockAction = jest.fn();
 const mockDisconnect = jest.fn().mockResolvedValue(undefined);
-const mockQuit = jest.fn().mockResolvedValue(undefined);
+const mockChatClient = {
+	onJoin: jest.fn(),
+	onPart: jest.fn(),
+	onMessage: jest.fn(),
+	onAuthenticationFailure: jest.fn(),
+	connect: mockConnect,
+	join: jest.fn(),
+	part: jest.fn(),
+	reconnect: jest.fn(),
+	say: jest.fn(),
+	action: jest.fn(),
+	isConnected: true,
+	disconnect: mockDisconnect,
+	quit: jest.fn().mockResolvedValue(undefined),
+};
 
-jest.mock('@twurple/chat', () => ({
-	ChatClient: jest.fn().mockImplementation(() => ({
-		onJoin: (fn: any) => { void fn; /* store if needed */ },
-		onPart: (fn: any) => { void fn; /* store if needed */ },
-		onMessage: (fn: any) => { void fn; /* store if needed */ },
-		onAuthenticationFailure: (fn: any) => { void fn; /* store if needed */ },
-		connect: mockConnect,
-		join: mockJoin,
-		reconnect: mockReconnect,
-		say: mockSay,
-		action: mockAction,
-		isConnected: true,
-		disconnect: mockDisconnect,
-		quit: mockQuit,
-	})),
+jest.mock('../src/twitch/chatClient', () => ({
+	TwitchChatClient: jest.fn(() => mockChatClient),
 }));
 
 // Prevent other DB models from causing import-time side effects in this test
@@ -64,9 +59,6 @@ describe('chat module (unit)', () => {
 		// calling shutdownChat should attempt to disconnect the client without throwing
 		await expect(shutdownChat()).resolves.toBeUndefined();
 
-		// the mocked disconnect or quit should have been callable (one of them)
-		const twurple = await import('@twurple/chat');
-		const ChatClient = (twurple as any).ChatClient;
-		expect(ChatClient).toBeDefined();
+		expect(mockDisconnect).toHaveBeenCalledTimes(1);
 	});
 });

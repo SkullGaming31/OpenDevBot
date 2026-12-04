@@ -4,16 +4,36 @@ import { createSubscriptionsForAuthUser } from '../EventSubEvents';
 import type { IRetryRecord } from './retryModel';
 import { SubscriptionModel } from '../database/models/eventSubscriptions';
 import { TokenModel } from '../database/models/tokenModel';
-import { sleep } from '../util/util';
 import logger from '../util/logger';
+import { getUserApi } from '../api/userApiClient';
+import { openDevBotID } from '../util/constants';
 
 const POLL_INTERVAL_MS = process.env.EVENTSUB_RETRY_POLL_MS ? Number(process.env.EVENTSUB_RETRY_POLL_MS) : 5000;
 const MAX_CONCURRENT = process.env.EVENTSUB_RETRY_CONCURRENT ? Number(process.env.EVENTSUB_RETRY_CONCURRENT) : 3;
 
 let running = false;
+let workerLoop: Promise<void> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let resolvePollWait: (() => void) | null = null;
+
+function waitForNextPoll(): Promise<void> {
+	return new Promise(resolve => {
+		resolvePollWait = resolve;
+		pollTimer = setTimeout(() => {
+			pollTimer = null;
+			resolvePollWait = null;
+			resolve();
+		}, POLL_INTERVAL_MS);
+	});
+}
 
 export async function attemptResubscribe(rec: IRetryRecord): Promise<void> {
 	try {
+		if (String(rec.authUserId) === String(openDevBotID)) {
+			await retryManager.remove(rec.subscriptionId, rec.authUserId);
+			logger.info(`RetryWorker: discarded bot EventSub retry ${rec.subscriptionId}`);
+			return;
+		}
 		logger.debug(`RetryWorker: attempting targeted resubscribe for subscription ${rec.subscriptionId} authUser ${rec.authUserId}`);
 		// Lookup the user's token from DB and attempt a targeted subscription creation using their token
 		const token = await TokenModel.findOne({ user_id: rec.authUserId }).lean();
@@ -27,23 +47,16 @@ export async function attemptResubscribe(rec: IRetryRecord): Promise<void> {
 		// Use subscription limiter to avoid creating many subscriptions at once
 		await (await import('./subscriptionLimiter')).default.schedule(() => createSubscriptionsForAuthUser(rec.authUserId, token.access_token));
 		// After attempting targeted creation, check Twitch (and DB) to see if
-		// the subscription actually exists. Twurple/create events may record
+		// the subscription actually exists. EventSub create events may record
 		// different forms of identifiers (type-based strings vs UUIDs), so
 		// query Twitch directly to avoid mismatches.
 		try {
-			const axios = await import('axios');
-			const clientId = process.env.TWITCH_CLIENT_ID as string;
-			const resp = await axios.default.get('https://api.twitch.tv/helix/eventsub/subscriptions', {
-				headers: {
-					'Authorization': `Bearer ${token.access_token}`,
-					'Client-Id': clientId,
-				},
-				params: { first: 100 },
-			});
-			const rows = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+			const api = await getUserApi();
+			const resp = await api.listEventSubSubscriptions(rec.authUserId);
+			const rows = resp.data;
 
 			// Try to match by exact subscription id (UUID) first
-			const byId = rows.find((r: unknown) => String((r as Record<string, unknown>)['id']) === String(rec.subscriptionId));
+			const byId = rows.find(row => row.id === String(rec.subscriptionId));
 			if (byId) {
 				logger.debug(`RetryWorker: found subscription by id on Twitch for ${rec.subscriptionId}`);
 				await retryManager.markSucceeded(rec.subscriptionId, rec.authUserId);
@@ -56,15 +69,10 @@ export async function attemptResubscribe(rec: IRetryRecord): Promise<void> {
 				const parts = String(rec.subscriptionId).split('.');
 				const maybeBroadcaster = parts[parts.length - 1];
 				const typePart = parts.length > 1 ? parts.slice(0, -1).join('.') : String(rec.subscriptionId);
-				const byType = rows.find((r: unknown) => {
-					try {
-						const rec = r as Record<string, unknown>;
-						const cond = rec.condition as Record<string, unknown> | undefined;
-						return String(rec.type) === typePart && cond && String(cond['broadcaster_user_id'] ?? '') === String(maybeBroadcaster);
-					} catch (_e) {
-						return false;
-					}
-				});
+				const byType = rows.find(subscription =>
+					subscription.type === typePart &&
+					String(subscription.condition['broadcaster_user_id'] ?? '') === String(maybeBroadcaster),
+				);
 				if (byType) {
 					logger.debug(`RetryWorker: found subscription by type/broadcaster on Twitch for ${rec.subscriptionId}`);
 					await retryManager.markSucceeded(rec.subscriptionId, rec.authUserId);
@@ -98,23 +106,37 @@ export async function startRetryWorker(): Promise<void> {
 	running = true;
 	logger.info('EventSub RetryWorker started');
 
-	// Loop until process exits. Use a simple polling loop to avoid complex schedulers.
-	while (running) {
-		try {
-			const pending = await retryManager.getPending();
-			if (pending && pending.length > 0) {
-				// process up to MAX_CONCURRENT entries in parallel
-				const toProcess = pending.slice(0, MAX_CONCURRENT);
-				await Promise.all(toProcess.map((rec) => attemptResubscribe(rec)));
+	const loop = (async () => {
+		while (running) {
+			try {
+				const pending = await retryManager.getPending();
+				if (pending && pending.length > 0) {
+					const toProcess = pending.slice(0, MAX_CONCURRENT);
+					await Promise.all(toProcess.map((rec) => attemptResubscribe(rec)));
+				}
+			} catch (err) {
+				logger.error('RetryWorker: error during processing loop', err);
 			}
-		} catch (err) {
-			logger.error('RetryWorker: error during processing loop', err);
+			if (running) await waitForNextPoll();
 		}
-		// Sleep before next poll
-		await sleep(POLL_INTERVAL_MS);
+	})();
+	workerLoop = loop;
+	try {
+		await loop;
+	} finally {
+		if (workerLoop === loop) workerLoop = null;
+		running = false;
 	}
 }
 
 export async function stopRetryWorker(): Promise<void> {
 	running = false;
+	if (pollTimer) {
+		clearTimeout(pollTimer);
+		pollTimer = null;
+		const resolve = resolvePollWait;
+		resolvePollWait = null;
+		resolve?.();
+	}
+	await workerLoop;
 }

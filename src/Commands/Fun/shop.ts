@@ -1,7 +1,8 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import { IUser, UserModel } from '../../database/models/userModel';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 
 interface ItemPrices {
@@ -127,6 +128,7 @@ const shop: Command = {
 			case 'list':
 				// Get the list of available items
 				const availableItems = getAvailableItems();
+				const currencyName = await getEconomyCurrencyName();
 
 				if (availableItems.length === 0) {
 					return chatClient.say(channel, 'The shop is currently empty.');
@@ -134,7 +136,7 @@ const shop: Command = {
 
 				const itemList = availableItems.map(itemName => {
 					const item = itemSellPrices[itemName];
-					return `${item.name} (${item.price} coins)`;
+					return `${item.name} (${item.price} ${currencyName})`;
 				});
 
 				const maxCharacters = 500;

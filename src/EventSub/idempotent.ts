@@ -16,7 +16,7 @@ interface SubRecord {
 
 /**
  * Lightweight in-memory subscription manager used as test scaffolding.
- * Real implementation will integrate with Twurple EventSub API and persistent storage.
+ * The native EventSub client and persistent subscription store handle live creation.
  */
 export class SubscriptionManager {
 	private subs = new Map<SubscriptionKey, SubRecord>();

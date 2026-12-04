@@ -1,5 +1,5 @@
 // import { Command } from '../../interfaces/Command';
-// import { ChatMessage } from '@twurple/chat/lib';
+// import type { ChatMessage } from '../../twitch/types';
 // import { UserModel } from '../../database/models/userModel';
 // import { getChatClient } from '../../chat';
 
@@ -48,7 +48,7 @@
 
 // export default watchTime;
 import { Command } from '../../interfaces/Command';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { UserModel } from '../../database/models/userModel';
 import { getChatClient } from '../../chat';
 import logger from '../../util/logger';

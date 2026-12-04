@@ -68,7 +68,7 @@ describe('dig command', () => {
 		expect(debit).toHaveBeenCalled();
 		expect(say).toHaveBeenCalled();
 		const text = String(say.mock.calls[0][1]);
-		expect(text).toMatch(/lost 100 gold|don't have enough wallet funds to place that bet/);
+		expect(text).toMatch(/lost 100 points|don't have enough wallet funds to place that bet/);
 	});
 
 	test('win awards prize and credits wallet', async () => {
@@ -95,6 +95,6 @@ describe('dig command', () => {
 		expect(credit).toHaveBeenCalled();
 		expect(say).toHaveBeenCalled();
 		const called = String(say.mock.calls[0][1]);
-		expect(called).toMatch(/won \d+ gold/);
+		expect(called).toMatch(/won \d+ points/);
 	});
 });

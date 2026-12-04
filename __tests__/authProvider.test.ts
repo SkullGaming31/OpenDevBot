@@ -1,187 +1,151 @@
-import { jest } from '@jest/globals';
+describe('native Twitch token manager', () => {
+	const environment = process.env as Record<string, string | undefined>;
+	const originalClientId = environment.TWITCH_CLIENT_ID;
+	const originalClientSecret = environment.TWITCH_CLIENT_SECRET;
 
-describe('authProvider', () => {
 	beforeEach(() => {
 		jest.resetModules();
 		jest.clearAllMocks();
+		environment.TWITCH_CLIENT_ID = 'test-client-id';
+		environment.TWITCH_CLIENT_SECRET = 'test-client-secret';
 	});
 
-	test('getAuthProvider preloads tokens and registers bot user', async () => {
-		const mockTokens = [
-			{ user_id: '111', access_token: 'a', refresh_token: 'r', scope: ['chat:read'], expires_in: 1000, obtainmentTimestamp: 1 },
-			{ user_id: '659523613', access_token: 'botacc', refresh_token: 'botref', scope: ['chat:read', 'chat:edit'], expires_in: 2000, obtainmentTimestamp: 2 },
-		];
-
-		await jest.isolateModulesAsync(async () => {
-			// Mock TokenModel
-			const find = (jest.fn() as any);
-			find.mockResolvedValue(mockTokens);
-			const TokenModel = { find } as any;
-			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel }));
-
-			// Mock RefreshingAuthProvider implementation to capture calls
-			const addUserForToken = (jest.fn() as any);
-			addUserForToken.mockResolvedValue(undefined);
-			const addUser = (jest.fn() as any);
-			const onRefresh = (jest.fn() as any);
-
-			class MockProvider {
-				onRefresh: any;
-				addUserForToken: any;
-				addUser: any;
-				constructor() {
-					this.onRefresh = onRefresh;
-					this.addUserForToken = addUserForToken;
-					this.addUser = addUser;
-				}
-			}
-			jest.doMock('@twurple/auth', () => ({ RefreshingAuthProvider: MockProvider }));
-
-			const { getAuthProvider } = await import('../src/auth/authProvider');
-			const provider: any = await getAuthProvider();
-
-			// verify that addUserForToken called for each token
-			expect(addUserForToken).toHaveBeenCalledTimes(mockTokens.length);
-			// verify that addUser was called for the bot id
-			expect(addUser).toHaveBeenCalledWith('659523613', expect.any(Object), expect.anything());
-			// provider should be an instance of our mock
-			expect(provider).toBeInstanceOf(MockProvider as any);
-		});
+	afterEach(() => {
+		jest.restoreAllMocks();
+		if (originalClientId === undefined) delete environment.TWITCH_CLIENT_ID;
+		else environment.TWITCH_CLIENT_ID = originalClientId;
+		if (originalClientSecret === undefined) delete environment.TWITCH_CLIENT_SECRET;
+		else environment.TWITCH_CLIENT_SECRET = originalClientSecret;
 	});
 
-	test('getChatAuthProvider handles missing bot token gracefully', async () => {
+	test('uses the configured bot token for chat credentials', async () => {
+		const tokens = [{
+			user_id: '659523613',
+			login: 'OpenDevBot',
+			access_token: 'bot-access',
+			refresh_token: 'bot-refresh',
+			scope: ['chat:read', 'chat:edit'],
+			expires_in: 3600,
+			obtainmentTimestamp: Math.floor(Date.now() / 1000),
+		}];
 		await jest.isolateModulesAsync(async () => {
-			const findOne = (jest.fn() as any);
-			findOne.mockResolvedValue(null);
-			const TokenModel = { findOne } as any;
-			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel }));
-
-			const addUserForToken = (jest.fn() as any);
-			class MockProvider {
-				onRefresh: any;
-				addUserForToken: any;
-				constructor() {
-					this.onRefresh = () => undefined;
-					this.addUserForToken = addUserForToken;
-				}
-			}
-			jest.doMock('@twurple/auth', () => ({ RefreshingAuthProvider: MockProvider }));
-
-			const mockedLogger = require('../src/util/logger').default;
+			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: { find: jest.fn().mockResolvedValue(tokens) } }));
 			const { getChatAuthProvider } = await import('../src/auth/authProvider');
-			const provider: any = await getChatAuthProvider();
-
-			expect(mockedLogger.warn).toHaveBeenCalled();
-			expect(provider).toBeInstanceOf(MockProvider as any);
-			// The logger is auto-mocked by the Jest setup; no restore is needed.
+			const manager = await getChatAuthProvider();
+			await expect(manager.getChatCredentials()).resolves.toEqual({ accessToken: 'bot-access', login: 'opendevbot' });
 		});
 	});
 
-	test('getChatAuthProvider falls back to addUser when addUserForToken fails', async () => {
-		const botToken = { user_id: '659523613', access_token: 'botacc', refresh_token: 'r', scope: ['chat:read'], expires_in: 1000, obtainmentTimestamp: 1 };
-
+	test('does not use another account token for bot chat credentials', async () => {
+		const streamerToken = {
+			user_id: '31124455',
+			login: 'canadiendragon',
+			access_token: 'streamer-access',
+			refresh_token: 'streamer-refresh',
+			scope: ['chat:read', 'chat:edit'],
+			expires_in: 3600,
+			obtainmentTimestamp: Math.floor(Date.now() / 1000),
+		};
 		await jest.isolateModulesAsync(async () => {
-			const findOneb = (jest.fn() as any);
-			findOneb.mockResolvedValue(botToken);
-			const TokenModel = { findOne: findOneb } as any;
-			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel }));
-
-			const addUserForToken = (jest.fn() as any);
-			addUserForToken.mockRejectedValue(new Error('fail intent overload'));
-			const addUser = (jest.fn() as any);
-			class MockProvider {
-				onRefresh: any;
-				addUserForToken: any;
-				addUser: any;
-				constructor() {
-					this.onRefresh = () => undefined;
-					this.addUserForToken = addUserForToken;
-					this.addUser = addUser;
-				}
-			}
-			jest.doMock('@twurple/auth', () => ({ RefreshingAuthProvider: MockProvider }));
-
+			jest.doMock('../src/database/models/tokenModel', () => ({
+				TokenModel: { find: jest.fn().mockResolvedValue([streamerToken]), findOne: jest.fn().mockResolvedValue(null) },
+			}));
 			const { getChatAuthProvider } = await import('../src/auth/authProvider');
-			const provider: any = await getChatAuthProvider();
-
-			expect(addUserForToken).toHaveBeenCalled();
-			expect(addUser).toHaveBeenCalled();
-			expect(provider).toBeInstanceOf(MockProvider as any);
+			const manager = await getChatAuthProvider();
+			await expect(manager.getChatCredentials()).rejects.toThrow('No Twitch chat token is available for bot user');
 		});
 	});
 
-	test('getAuthProvider logs token persistence failures without rejecting the refresh callback', async () => {
-		const logger = { debug: jest.fn(), error: jest.fn(), info: jest.fn(), warn: jest.fn() };
+	test('coalesces concurrent refreshes and persists the rotated token', async () => {
+		const token = {
+			user_id: '31124455',
+			login: 'canadiendragon',
+			access_token: 'expired-access',
+			refresh_token: 'old-refresh',
+			scope: ['channel:read:subscriptions'],
+			expires_in: 3600,
+			obtainmentTimestamp: 1,
+		};
+		const findOneAndUpdate = jest.fn().mockResolvedValue(undefined);
+		const fetchMock = jest.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				access_token: 'fresh-access',
+				refresh_token: 'new-refresh',
+				expires_in: 3600,
+				scope: ['channel:read:subscriptions'],
+			}),
+		} as Response);
+		jest.spyOn(global, 'fetch').mockImplementation(fetchMock);
 
 		await jest.isolateModulesAsync(async () => {
-			const find = (jest.fn() as any).mockResolvedValue([]);
-			const findOneAndUpdate = (jest.fn() as any).mockRejectedValue(new Error('database write failed'));
-			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: { find, findOneAndUpdate } }));
-			jest.doMock('../src/util/logger', () => ({ __esModule: true, default: logger }));
-
-			class MockProvider {
-				refreshCallback: any;
-				onRefresh(callback: any) { this.refreshCallback = callback; }
-				addUserForToken = jest.fn();
-				addUser = jest.fn();
-			}
-			jest.doMock('@twurple/auth', () => ({ RefreshingAuthProvider: MockProvider }));
-
+			jest.doMock('../src/database/models/tokenModel', () => ({
+				TokenModel: { find: jest.fn().mockResolvedValue([token]), findOneAndUpdate },
+			}));
 			const { getAuthProvider } = await import('../src/auth/authProvider');
-			const provider: any = await getAuthProvider();
-			await expect(provider.refreshCallback('111', {
-				accessToken: 'access',
-				refreshToken: 'refresh',
-				scope: ['chat:read'],
-				expiresIn: 3600,
-				obtainmentTimestamp: 1,
-			})).resolves.toBeUndefined();
-			expect(findOneAndUpdate).toHaveBeenCalledWith(
-				{ user_id: '111' },
-				{
-					$set: {
-						access_token: 'access',
-						refresh_token: 'refresh',
-						scope: ['chat:read'],
-						expires_in: 3600,
-						obtainmentTimestamp: 1,
-					},
-				},
-				{ upsert: true, returnDocument: 'after' }
-			);
-			expect(logger.error).toHaveBeenCalledWith(
-				'AuthProvider: failed to persist refreshed token for user',
-				'111',
-				expect.any(Error)
-			);
+			const manager = await getAuthProvider();
+			await expect(Promise.all([manager.getAccessToken(token.user_id), manager.getAccessToken(token.user_id)]))
+				.resolves.toEqual(['fresh-access', 'fresh-access']);
 		});
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(findOneAndUpdate).toHaveBeenCalledWith(
+			{ user_id: token.user_id },
+			{ $set: expect.objectContaining({ access_token: 'fresh-access', refresh_token: 'new-refresh' }) },
+			{ upsert: true, returnDocument: 'after' },
+		);
 	});
 
-	test('getAuthProvider skips token records without a valid user ID', async () => {
-		const logger = { debug: jest.fn(), error: jest.fn(), info: jest.fn(), warn: jest.fn() };
-		const find = (jest.fn() as any).mockResolvedValue([
-			{ access_token: 'orphaned-token', scope: ['chat:read'] },
-		]);
+	test('refreshes legacy Twurple tokens with millisecond obtainment timestamps', async () => {
+		const token = {
+			user_id: '31124455',
+			login: 'canadiendragon',
+			access_token: 'legacy-access',
+			refresh_token: 'legacy-refresh',
+			scope: ['channel:read:subscriptions'],
+			expires_in: 3600,
+			obtainmentTimestamp: Date.now() - 4 * 60 * 60 * 1000,
+		};
+		const fetchMock = jest.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				access_token: 'fresh-access',
+				refresh_token: 'fresh-refresh',
+				expires_in: 3600,
+				scope: ['channel:read:subscriptions'],
+			}),
+		} as Response);
+		jest.spyOn(global, 'fetch').mockImplementation(fetchMock);
 
 		await jest.isolateModulesAsync(async () => {
-			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: { find } }));
-			jest.doMock('../src/util/logger', () => ({ __esModule: true, default: logger }));
-
-			class MockProvider {
-				onRefresh = jest.fn();
-				addUserForToken = jest.fn();
-				addUser = jest.fn();
-			}
-			jest.doMock('@twurple/auth', () => ({ RefreshingAuthProvider: MockProvider }));
-
+			jest.doMock('../src/database/models/tokenModel', () => ({
+				TokenModel: { find: jest.fn().mockResolvedValue([token]), findOneAndUpdate: jest.fn().mockResolvedValue(undefined) },
+			}));
 			const { getAuthProvider } = await import('../src/auth/authProvider');
-			const provider = await getAuthProvider();
+			const manager = await getAuthProvider();
+			await expect(manager.getAccessToken(token.user_id)).resolves.toBe('fresh-access');
+		});
 
-			expect(provider).toBeInstanceOf(MockProvider as any);
-			expect(provider.addUserForToken).not.toHaveBeenCalled();
-			expect(logger.warn).toHaveBeenCalledWith(
-				'AuthProvider: skipping token record without a valid user ID'
-			);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	test('surfaces expired tokens that cannot be refreshed', async () => {
+		const token = {
+			user_id: '31124455',
+			login: 'canadiendragon',
+			access_token: 'expired-access',
+			refresh_token: '',
+			scope: [],
+			expires_in: 3600,
+			obtainmentTimestamp: 1,
+		};
+		await jest.isolateModulesAsync(async () => {
+			jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: { find: jest.fn().mockResolvedValue([token]) } }));
+			const { getAuthProvider } = await import('../src/auth/authProvider');
+			const manager = await getAuthProvider();
+			await expect(manager.getAccessToken(token.user_id)).rejects.toThrow('expired and has no refresh token');
 		});
 	});
 });

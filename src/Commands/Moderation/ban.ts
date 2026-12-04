@@ -1,5 +1,5 @@
-import type { UserIdResolvable, UserNameResolvable } from '@twurple/api';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { UserIdResolvable, UserNameResolvable } from '../../twitch/types';
+import type { ChatMessage } from '../../twitch/types';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';

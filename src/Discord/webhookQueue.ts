@@ -124,7 +124,8 @@ async function processQueue(id: string, token: string) {
 	processing.set(key, false);
 }
 
-// Helper to claim and process pending DB items on startup or when processor is idle
+// Restore persisted pending sends into the per-webhook in-memory queues after
+// startup; completion callbacks keep each database record in sync with delivery.
 async function processPendingFromDB() {
 	try {
 		if (shouldPauseWebhookDelivery()) {
@@ -183,6 +184,7 @@ export async function initializeWebhookQueue(): Promise<void> {
 	await processPendingFromDB();
 }
 
+/** Persist the send request and serialize delivery through that webhook's queue. */
 export function enqueueWebhook(id: string, token: string, payload: string | WebhookMessageCreateOptions | RESTPostAPIWebhookWithTokenJSONBody) {
 	const key = keyFor(id, token);
 	// Serialize payload to plain JSON for persistence when possible

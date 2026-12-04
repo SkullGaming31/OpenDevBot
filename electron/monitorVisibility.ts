@@ -1,3 +1,4 @@
+/** Validate IPC-provided visibility settings before they affect event delivery. */
 function isMonitorVisibilityMap(value: unknown): value is Record<string, boolean> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value) &&
 		Object.values(value).every((visible) => typeof visible === 'boolean');

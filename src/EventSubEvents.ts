@@ -1,10 +1,11 @@
-import type { EventSubWsListener } from '@twurple/eventsub-ws';
 import { config } from 'dotenv';
 import { EmbedBuilder } from 'discord.js';
 import { enqueueWebhook } from './Discord/webhookQueue';
 config({ path: '.env', encoding: 'utf8', quiet: true });
 
-import type { ApiClient, UserIdResolvable, } from '@twurple/api';
+import type { ApiClient, UserIdResolvable, EventSubWsListener } from './twitch/types';
+import { TwitchEventSubClient } from './twitch/eventSubClient';
+import type { EventSubSubscriptionRemovalResult, TwitchEvent, TwitchEventSubListener } from './twitch/eventSubClient';
 import logger from './util/logger';
 import { lurkingUsers } from './Commands/Information/lurk';
 import { getUserApi } from './api/userApiClient';
@@ -12,14 +13,19 @@ import { getExistingChatClient } from './chat';
 import { LurkMessageModel } from './database/models/LurkModel';
 import ChannelModel from './database/models/channel';
 import { creditWallet } from './services/balanceAdapter';
+import { grantChannelPointsWalletReward } from './services/economyService';
 import { broadcasterInfo, moderatorIDs, initializeConstants, openDevBotID, PromoteWebhookID, PromoteWebhookToken, TwitchActivityWebhookID, TwitchActivityWebhookToken } from './util/constants';
 import { sleep } from './util/util';
 import { SubscriptionModel } from './database/models/eventSubscriptions';
+import { RetryModel } from './EventSub/retryModel';
 import retryManager from './EventSub/retryManager';
 import subscriptionLimiter from './EventSub/subscriptionLimiter';
 import FollowMessage from './database/models/followMessages';
 import { broadcast } from './util/monitorBroadcaster';
 import { isIntegrationEnabled } from './util/integrationFlags';
+
+const CHECK_IN_REWARD_TITLE = 'check in';
+const CHECK_IN_CURRENCY_AMOUNT = 150;
 
 async function sendEventSubChatMessage(channel: string, message: string): Promise<void> {
 	if (!isIntegrationEnabled('ENABLE_CHAT')) return;
@@ -73,6 +79,7 @@ function beginStreamTransition(broadcasterId: string) {
 	};
 }
 
+/** Create the persistent EventSub listener and register app event handlers. */
 export async function initializeTwitchEventSub(): Promise<void> {
 	const userApiClient = await getUserApi();
 	const eventSubListener = await getEventSubs();
@@ -765,55 +772,67 @@ export async function initializeTwitchEventSub(): Promise<void> {
 
 
 		try {
-			const listenerProto = Object.getPrototypeOf(eventSubListener) || eventSubListener;
-			const candidateMethodNames = Object.getOwnPropertyNames(listenerProto).concat(Object.keys(eventSubListener as unknown as Record<string, unknown>));
-			const redemptionMethodName = candidateMethodNames.find((n) => /reward|redemption|customreward/i.test(n));
-			if (redemptionMethodName) {
-				const fn = (eventSubListener as unknown as Record<string, unknown>)[redemptionMethodName] as unknown;
-				if (typeof fn === 'function') {
-					// register handler
-					(fn as (...args: unknown[]) => unknown).call(eventSubListener, info.id as UserIdResolvable, async (redemptionEvent: unknown) => {
+			const redemptionListener = eventSubListener as unknown as TwitchEventSubListener;
+			const registerRedemption = redemptionListener.onChannelPointsCustomRewardRedemptionAdd;
+			if (typeof registerRedemption === 'function') {
+				await registerRedemption.call(eventSubListener, info.id as UserIdResolvable, async (redemptionEvent: TwitchEvent) => {
+					try {
+						const r = redemptionEvent as Record<string, unknown>;
+						// Accept the raw EventSub reward fields and the app's normalized fields.
+						const reward = (r['reward'] as Record<string, unknown> | undefined) || (r['customReward'] as Record<string, unknown> | undefined) || {};
+						const costRaw = reward && ((reward['cost'] as unknown) ?? (r['rewardCost'] ?? (reward['cost'] as unknown)));
+						const cost = typeof costRaw === 'number' ? costRaw : Number(costRaw ?? 0) || 0;
+						const userDisplayName = String(r['userDisplayName'] ?? (r['user'] as Record<string, unknown>)?.['displayName'] ?? r['userName'] ?? (r['user'] as Record<string, unknown>)?.['userName'] ?? 'Unknown');
+						const userId = String(r['userId'] ?? r['user_id'] ?? (r['user'] as Record<string, unknown>)?.['id'] ?? (r['user'] as Record<string, unknown>)?.['userId'] ?? (r['user'] as Record<string, unknown>)?.['user_id'] ?? '');
+						const userMessage = String(r['userInput'] ?? r['message'] ?? r['input'] ?? '');
+						const rewardTitle = String((reward['title'] as unknown) ?? (reward['rewardTitle'] as unknown) ?? (reward['name'] as unknown) ?? 'Channel Point Redemption');
+						const embed = new EmbedBuilder()
+							.setTitle('Twitch Event[Channel Points Redemption]')
+							.setAuthor({ name: userDisplayName })
+							.addFields([
+								{ name: 'Reward', value: rewardTitle, inline: true },
+								{ name: 'Cost', value: String(cost), inline: true },
+								{ name: 'Message', value: userMessage || 'None', inline: false },
+							])
+							.setTimestamp();
 						try {
-							// defensive casts
-							const r = redemptionEvent as Record<string, unknown>;
-							// Try common shapes used by twurple: reward, reward.cost, reward.title, userDisplayName, userId, userInput
-							const reward = (r['reward'] as Record<string, unknown> | undefined) || (r['customReward'] as Record<string, unknown> | undefined) || {};
-							const costRaw = reward && ((reward['cost'] as unknown) ?? (r['rewardCost'] ?? (reward['cost'] as unknown)));
-							const cost = typeof costRaw === 'number' ? costRaw : Number(costRaw ?? 0) || 0;
-							const userDisplayName = String(r['userDisplayName'] ?? (r['user'] as Record<string, unknown>)?.['displayName'] ?? r['userName'] ?? (r['user'] as Record<string, unknown>)?.['userName'] ?? 'Unknown');
-							const userId = String(r['userId'] ?? (r['user'] as Record<string, unknown>)?.['id'] ?? (r['user'] as Record<string, unknown>)?.['userId'] ?? (r['user'] as Record<string, unknown>)?.['user_id'] ?? '');
-							const userMessage = String(r['userInput'] ?? r['message'] ?? r['input'] ?? '');
-							const rewardTitle = String((reward['title'] as unknown) ?? (reward['rewardTitle'] as unknown) ?? (reward['name'] as unknown) ?? 'Channel Point Redemption');
-							const embed = new EmbedBuilder()
-								.setTitle('Twitch Event[Channel Points Redemption]')
-								.setAuthor({ name: userDisplayName })
-								.addFields([
-									{ name: 'Reward', value: rewardTitle, inline: true },
-									{ name: 'Cost', value: String(cost), inline: true },
-									{ name: 'Message', value: userMessage || 'None', inline: false },
-								])
-								.setTimestamp();
-							// enqueue to the activity webhook
-							await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [embed] });
-							try { broadcast('eventsub:redemption', { broadcaster: info.name, user: userDisplayName, reward: rewardTitle, cost, message: userMessage }); } catch (e) { void e; }
-							// if this channel has channelPointsEnabled in DB, credit the user's wallet
+							broadcast('eventsub:redemption', { broadcaster: info.name, user: userDisplayName, reward: rewardTitle, cost, message: userMessage });
+						} catch (error) {
+							logger.warn('Failed to broadcast channel points redemption to the monitor', error);
+						}
+						if (rewardTitle.trim().toLowerCase() === CHECK_IN_REWARD_TITLE) {
+							const redemptionId = String(r['id'] ?? r['redemptionId'] ?? '');
+							if (!userId) throw new Error('Check In redemption did not include a Twitch user ID');
+							await grantChannelPointsWalletReward(
+								redemptionId,
+								userId,
+								userDisplayName,
+								rewardTitle,
+								CHECK_IN_CURRENCY_AMOUNT,
+							);
+						} else {
+							// Preserve the optional legacy behavior for non-Check-In rewards.
 							try {
 								const channelDoc = await ChannelModel.findOne({ user_id: info.id });
 								const cpEnabled = Boolean((channelDoc as unknown as { channelPointsEnabled?: unknown })?.channelPointsEnabled);
 								if (channelDoc && cpEnabled) {
-									// credit with cost if available, otherwise fallback to a small default (e.g., 100)
 									const creditAmount = cost > 0 ? cost : 100;
 									await creditWallet(userId || userDisplayName, creditAmount, userDisplayName, info.id);
 								}
 							} catch (e) {
 								logger.warn('Failed to process channelPoints wallet credit', e);
 							}
-						} catch (e) {
-							logger.error('Error in channel points redemption handler', e);
 						}
-					});
-					logger.info('Registered EventSub redemption handler (' + redemptionMethodName + ') for ' + info.name);
-				}
+						try {
+							await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [embed] });
+						} catch (error) {
+							logger.warn('Failed to enqueue channel points redemption webhook', error);
+						}
+					} catch (e) {
+						logger.error('Error in channel points redemption handler', e);
+					}
+				});
+				logger.info('Registered EventSub redemption handler for ' + info.name);
 			} else {
 				logger.debug('No EventSub redemption handler found on listener for ' + info.name);
 			}
@@ -828,6 +847,29 @@ export async function initializeTwitchEventSub(): Promise<void> {
 
 let eventSubListenerPromise: Promise<EventSubWsListener> | null = null;
 let recreationPromise: Promise<void> | null = null;
+let eventSubShuttingDown = false;
+
+export async function shutdownTwitchEventSub(): Promise<void> {
+	eventSubShuttingDown = true;
+
+	const pendingRecreation = recreationPromise;
+	if (pendingRecreation) {
+		try {
+			await pendingRecreation;
+		} catch (error) {
+			logger.warn('EventSub listener recreation failed during shutdown', error);
+		}
+	}
+
+	const current = eventSubListenerPromise;
+	eventSubListenerPromise = null;
+	if (!current) return;
+
+	const listener = await current;
+	listener.stop();
+	initializedListeners.delete(listener);
+}
+
 /**
  * Creates a new EventSub listener and sets up the necessary event listeners
  * The listener is started immediately and will reconnect if the socket is disconnected
@@ -835,14 +877,7 @@ let recreationPromise: Promise<void> | null = null;
  */
 async function createEventSubListener(): Promise<EventSubWsListener> {
 	const userApiClient: ApiClient = await getUserApi();
-	// Dynamically import the ESM-only Twurple EventSub websocket package at runtime
-	const eventsubWs = await import('@twurple/eventsub-ws');
-	if (!('EventSubWsListener' in eventsubWs)) throw new Error('EventSubWsListener not found in @twurple/eventsub-ws');
-	const EventSubWsListenerCtor = (eventsubWs as unknown as { EventSubWsListener: new (opts: { apiClient: unknown; logger?: unknown }) => EventSubWsListener }).EventSubWsListener;
-	const eventSubListener = new EventSubWsListenerCtor({
-		apiClient: userApiClient,
-		logger: { minLevel: 'ERROR' },
-	});
+	const eventSubListener = new TwitchEventSubClient(userApiClient);
 
 	// Start the listener
 	eventSubListener.start();
@@ -851,11 +886,26 @@ async function createEventSubListener(): Promise<EventSubWsListener> {
 		if (error) {
 			logger.error(`Socket disconnected for user ${userId}`, error);
 		} else {
-			logger.warn(`Socket disconnected for user ${userId}; waiting for Twurple to reconnect`);
+			logger.warn(`Socket disconnected for user ${userId}; the native listener will reconnect`);
 		}
 	});
 	eventSubListener.onUserSocketConnect(async (userId: string) => {
 		logger.info(`Socket connected for user ${userId}`);
+		const { data: remoteSubscriptions } = await userApiClient.listEventSubSubscriptions(userId);
+		const remoteSubscriptionIds = new Set(remoteSubscriptions.map(subscription => subscription.id));
+		const localSubscriptions = await SubscriptionModel.find({ authUserId: userId }).lean();
+		const staleSubscriptions = localSubscriptions.filter(subscription =>
+			!remoteSubscriptionIds.has(subscription.subscriptionId),
+		);
+		for (const subscription of staleSubscriptions) {
+			await SubscriptionModel.findOneAndDelete({
+				subscriptionId: subscription.subscriptionId,
+				authUserId: userId,
+			});
+		}
+		if (staleSubscriptions.length > 0) {
+			logger.info(`Removed ${staleSubscriptions.length} stale local EventSub records for user ${userId}`);
+		}
 	});
 	eventSubListener.onSubscriptionCreateSuccess(async (subscription) => {
 		const ENVIRONMENT = process.env.ENVIRONMENT as string;
@@ -1008,6 +1058,9 @@ async function createEventSubListener(): Promise<EventSubWsListener> {
  * @returns A Promise resolving to the EventSubWsListener instance.
  */
 export async function getEventSubs(): Promise<EventSubWsListener> {
+	if (eventSubShuttingDown) {
+		throw new Error('Cannot create an EventSub listener after shutdown has started');
+	}
 	if (!eventSubListenerPromise) {
 		eventSubListenerPromise = createEventSubListener();
 	}
@@ -1020,13 +1073,71 @@ export async function getEventSubs(): Promise<EventSubWsListener> {
 	}
 }
 
+export async function pauseEventSubsForAuthUser(authUserId: string): Promise<EventSubSubscriptionRemovalResult> {
+	if (!authUserId.trim()) throw new Error('Twitch auth user ID is required to pause EventSub subscriptions');
+
+	let result: EventSubSubscriptionRemovalResult;
+	if (eventSubListenerPromise) {
+		result = await (await eventSubListenerPromise).pauseSubscriptionsForAuthUser(authUserId);
+	} else {
+		const api = await getUserApi();
+		const errors: EventSubSubscriptionRemovalResult['errors'] = [];
+		let deleted = 0;
+		try {
+			const { data } = await api.listEventSubSubscriptions(authUserId);
+			for (const subscription of data) {
+				try {
+					await api.deleteEventSubSubscription(subscription.id, authUserId);
+					deleted++;
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					errors.push({ subscriptionId: subscription.id, error: message });
+				}
+				await sleep(100);
+			}
+		} catch (error) {
+			errors.push({ error: error instanceof Error ? error.message : String(error) });
+		}
+		result = { deleted, errors };
+	}
+
+	const errors = [...result.errors];
+	try {
+		await RetryModel.deleteMany({ authUserId });
+	} catch (error) {
+		errors.push({ error: `Failed to clear retry records: ${error instanceof Error ? error.message : String(error)}` });
+	}
+	if (result.errors.length === 0) {
+		try {
+			await SubscriptionModel.deleteMany({ authUserId });
+		} catch (error) {
+			errors.push({ error: `Failed to clear local subscriptions: ${error instanceof Error ? error.message : String(error)}` });
+		}
+	}
+	return { deleted: result.deleted, errors };
+}
+
+/** Re-enable a user's registrations on the current listener or rebuild it if needed. */
+export async function resumeEventSubsForAuthUser(authUserId: string): Promise<void> {
+	if (!authUserId.trim()) throw new Error('Twitch auth user ID is required to resume EventSub subscriptions');
+	if (eventSubListenerPromise) {
+		const listener = await eventSubListenerPromise;
+		if (await listener.resumeSubscriptionsForAuthUser(authUserId)) return;
+	}
+	await recreateEventSubs();
+}
+
 /**
  * Refresh broadcaster data and replace the listener, registering event handlers again.
  */
 export async function recreateEventSubs(): Promise<void> {
+	if (eventSubShuttingDown) {
+		throw new Error('Cannot recreate the EventSub listener after shutdown has started');
+	}
 	if (recreationPromise) return recreationPromise;
 	recreationPromise = (async () => {
 		await initializeConstants();
+		if (eventSubShuttingDown) return;
 		const previous = eventSubListenerPromise;
 		if (previous) {
 			const listener = await previous;
@@ -1062,6 +1173,10 @@ export async function recreateEventSubs(): Promise<void> {
  * listener will create EventSub subscriptions for that broadcaster.
  */
 export async function createSubscriptionsForAuthUser(authUserId: string, accessToken: string): Promise<void> {
+	if (String(authUserId) === String(openDevBotID)) {
+		logger.info('Skipping EventSub subscription creation for the bot account');
+		return;
+	}
 	if (!accessToken) throw new Error('No access token provided for resubscribe');
 	const clientId = process.env.TWITCH_CLIENT_ID as string;
 	if (!clientId) throw new Error('TWITCH_CLIENT_ID not set');
@@ -1075,6 +1190,7 @@ export async function createSubscriptionsForAuthUser(authUserId: string, accessT
 	// subscriptions for the broadcaster.
 	try {
 		const persistentListener = await getEventSubs();
+		const userApiClient = await getUserApi();
 
 		// Check DB for already-recorded subscriptions for this authUserId and
 		// skip registering handlers for types that already exist. This avoids
@@ -1108,29 +1224,21 @@ export async function createSubscriptionsForAuthUser(authUserId: string, accessT
 		let currentCost = 0;
 
 		try {
-			const axios = await import('axios');
-			const resp = await axios.default.get('https://api.twitch.tv/helix/eventsub/subscriptions', {
-				headers: {
-					'Authorization': `Bearer ${accessToken}`,
-					'Client-Id': clientId,
-				},
-				params: { first: 100 },
-			});
-			const rows = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+			const resp = await userApiClient.listEventSubSubscriptions(authUserId);
+			const rows = resp.data;
+			currentCost = resp.totalCost;
 			// Compute existing types and enforce websocket limits/costs
 			for (const row of rows) {
 				try {
-					const cond = row?.condition as Record<string, unknown> | undefined;
+					const cond = row.condition;
 					if (cond && String(cond['broadcaster_user_id'] ?? '') === String(authUserId)) {
-						const t = String(row.type ?? '');
+						const t = row.type;
 						if (t) existingTypes.add(t);
 					}
-					const transport = row?.transport as Record<string, unknown> | undefined;
-					const status = String(row?.status ?? '').toLowerCase();
+					const transport = row.transport;
+					const status = row.status.toLowerCase();
 					if (transport && String(transport['method'] ?? '').toLowerCase() === 'websocket' && status === 'enabled') {
 						enabledCount++;
-						const c = Number(row?.cost ?? 0) || 0;
-						currentCost += c;
 					}
 				} catch (_e) {
 					// ignore malformed rows
@@ -1144,7 +1252,7 @@ export async function createSubscriptionsForAuthUser(authUserId: string, accessT
 			logger.debug('Failed to fetch existing Twitch subscriptions for user, continuing', e);
 		}
 
-		const safeRegister = (type: string, registerFn: (id: string, handler: (...a: unknown[]) => unknown) => void, noOpHandler: (...a: unknown[]) => unknown) => {
+		const safeRegister = (type: string, registerFn: (id: string, handler: (event: TwitchEvent) => void | Promise<void>) => unknown, noOpHandler: (event: TwitchEvent) => void | Promise<void>) => {
 			if (existingTypes.has(type)) {
 				logger.debug(`Skipping registration for ${type} - already present for ${authUserId}`);
 				return;

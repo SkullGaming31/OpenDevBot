@@ -3,7 +3,8 @@ import { IBankAccount } from '../database/models/bankAccount';
 import logger from '../util/logger';
 import * as economyService from './economyService';
 
-// Legacy mirroring to `UserModel.balance` has been removed.
+// Keeps older command call sites working while the economy service owns the
+// canonical account and transaction behavior.
 
 function safeStr(v: unknown) {
 	return v == null ? '' : String(v);
@@ -24,6 +25,11 @@ export async function withdraw(userId: string, amount: number) {
 	return acct;
 }
 
+/**
+ * Credit a wallet using either a numeric Twitch ID or legacy username lookup.
+ * The read/normalize/update sequence avoids nested-path conflicts in accounts
+ * that still store balance as a number.
+ */
 export async function creditWallet(userKey: string | null | undefined, amount: number, username?: string | null, channelId?: string | null) {
 	const keyStr = safeStr(userKey || username).toLowerCase();
 	const isNumericId = /^\d+$/.test(keyStr);
@@ -130,6 +136,7 @@ export async function getWalletBalance(userKey: string | null | undefined, usern
 	return (doc && (doc.balance.wallet ?? 0)) || 0;
 }
 
+/** Debit only when the selected wallet has enough funds, normalizing old rows first. */
 export async function debitWallet(userKey: string | null | undefined, amount: number, username?: string | null, channelId?: string | null): Promise<boolean> {
 	try {
 		const keyStr = safeStr(userKey || username).toLowerCase();

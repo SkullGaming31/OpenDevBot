@@ -1,3 +1,4 @@
+// Prefer the saved admin token, falling back to the current input field.
 async function getToken() {
   const stored = localStorage.getItem('adminToken');
   return stored || document.getElementById('token').value.trim();
@@ -8,6 +9,7 @@ function setToken(v) {
   document.getElementById('token').value = v;
 }
 
+// Load the selected queue status and current page from the admin API.
 async function fetchItems() {
   const token = await getToken();
   const status = document.getElementById('status').value;
@@ -18,6 +20,7 @@ async function fetchItems() {
   return res.json();
 }
 
+// Render the queue rows and attach actions to each webhook record.
 function renderItems(items) {
   const tbody = document.querySelector('#items tbody');
   tbody.innerHTML = '';

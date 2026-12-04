@@ -1,13 +1,14 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'crypto';
 import { getChatClient } from '../../chat';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 import { UserModel } from '../../database/models/userModel';
 
 const beg: Command = {
 	name: 'beg',
-	description: 'Beg to get some free coins(12 hour cooldown)',
+	description: 'Beg to get some free currency (12 hour cooldown)',
 	usage: '!beg',
 	/**
 	 * Execute the !beg command. This command allows users to beg for free coins every 12 hours.
@@ -46,6 +47,7 @@ const beg: Command = {
 
 		const successChance = 0.30; // Adjust as needed
 		if (randomInt(1, 101) <= successChance * 100) {
+			const currencyName = await getEconomyCurrencyName();
 			// Successful beg
 			const amount = randomInt(1, 101);
 			// Put winnings into the wallet (legacy UserModel.balance) via adapter
@@ -60,15 +62,15 @@ const beg: Command = {
 				await UserModel.updateOne({ username, channelId }, { $set: { lastBegTime: new Date() } }, { upsert: true });
 			}
 			const successResponses = [
-				`@${user}, your pitiful pleas tug at my heartstrings. Here's ${amount} Gold!`,
-				`@${user}, seems like you're down on your luck. Here's ${amount} Gold to get by.`,
-				`@${user}, not bad for a beggar! Here's ${amount} Gold.`,
-				`@${user}, your persistence is admirable. Here's ${amount} Gold.`,
-				`@${user}, even beggars deserve some luck. Here's ${amount} Gold!`,
-				`@${user}, your begging skills are improving! Here's ${amount} Gold to keep practicing.`,
-				`@${user}, I'm feeling generous today. Consider this ${amount} Gold an investment in your future endeavors (not begging).`,
-				`@${user}, maybe consider putting these begging skills to work somewhere else. But for now, here's ${amount} Gold.`,
-				`@${user}, alright, alright, you win. Here's ${amount} Gold, but don't make a habit of it!`
+				`@${user}, your pitiful pleas tug at my heartstrings. Here's ${amount} ${currencyName}!`,
+				`@${user}, seems like you're down on your luck. Here's ${amount} ${currencyName} to get by.`,
+				`@${user}, not bad for a beggar! Here's ${amount} ${currencyName}.`,
+				`@${user}, your persistence is admirable. Here's ${amount} ${currencyName}.`,
+				`@${user}, even beggars deserve some luck. Here's ${amount} ${currencyName}!`,
+				`@${user}, your begging skills are improving! Here's ${amount} ${currencyName} to keep practicing.`,
+				`@${user}, I'm feeling generous today. Consider this ${amount} ${currencyName} an investment in your future endeavors (not begging).`,
+				`@${user}, maybe consider putting these begging skills to work somewhere else. But for now, here's ${amount} ${currencyName}.`,
+				`@${user}, alright, alright, you win. Here's ${amount} ${currencyName}, but don't make a habit of it!`
 			];
 
 			const randomSuccessResponse = successResponses[randomInt(0, successResponses.length)];

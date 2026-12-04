@@ -1,7 +1,7 @@
 import { createSqliteModel } from '../sqliteModel';
 
 export interface ITransactionLog {
-    type: 'deposit' | 'withdraw' | 'transfer' | 'purchase';
+    type: 'deposit' | 'withdraw' | 'transfer' | 'purchase' | 'reward';
     from?: string;
     to?: string;
     amount: number;

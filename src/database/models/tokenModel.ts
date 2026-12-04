@@ -11,7 +11,7 @@ export interface ITwitchToken {
 	broadcaster_type: string;
 }
 
-// obtainmentTimestamp is saved in seconds same with expires_in
+// The native token manager saves obtainmentTimestamp in seconds; legacy Twurple refreshes used milliseconds.
 
 export const TokenModel = createSqliteModel<ITwitchToken>('usertokens', {
 	unique: [['user_id']],

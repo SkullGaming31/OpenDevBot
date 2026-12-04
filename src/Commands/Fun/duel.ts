@@ -1,6 +1,7 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
 import balanceAdapter from '../../services/balanceAdapter';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 import { sleep } from '../../util/util';
 
@@ -67,7 +68,8 @@ const duel: Command = {
 
 		// Ask the challenged user if they accept the duel and register a pending duel
 		pendingDuels.set(challengedUser.toLowerCase(), { challenger: challengerId, amount: duelAmount, accepted: false });
-		await chatClient.say(channel, `${challengedUser}, you have been challenged to a duel for ${duelAmount} gold by ${msg.userInfo.displayName}. Type "!accept" to accept the duel or "!decline" to decline it.`);
+		const currencyName = await getEconomyCurrencyName();
+		await chatClient.say(channel, `${challengedUser}, you have been challenged to a duel for ${duelAmount} ${currencyName} by ${msg.userInfo.displayName}. Type "!accept" to accept the duel or "!decline" to decline it.`);
 
 		// Wait for 1 minute for the challenged user to accept the duel
 		await sleep(60 * 1000);
@@ -90,7 +92,7 @@ const duel: Command = {
 		await balanceAdapter.transfer(loser, winner, duelAmount);
 
 		// Announce the winner in the chat
-		await chatClient.say(channel, `${msg.userInfo.displayName} has won the duel against ${challengedUser} and won ${duelAmount} gold!`);
+		await chatClient.say(channel, `${msg.userInfo.displayName} has won the duel against ${challengedUser} and won ${duelAmount} ${currencyName}!`);
 
 		// Reset the challenged user's duel challenge accepted flag (best-effort mirror)
 		try {

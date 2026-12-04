@@ -1,3 +1,9 @@
+const STARTUP_RETRY_DELAY_MS = 10_000;
+const MAX_STARTUP_RETRIES = 8;
+let startupRetryCount = 0;
+let startupRetryTimer = null;
+
+// Prefer the saved admin token, falling back to the current input field.
 async function getToken() {
   const stored = localStorage.getItem('adminToken');
   return stored || document.getElementById('token').value.trim();
@@ -8,6 +14,7 @@ function setToken(v) {
   document.getElementById('token').value = v;
 }
 
+// Keep API timestamps readable while leaving malformed values visible for diagnosis.
 function formatDate(iso) {
   if (!iso) return '';
   try { return new Date(iso).toLocaleString(); } catch (e) { return String(iso); }
@@ -20,6 +27,7 @@ async function fetchSubs() {
   return res.json();
 }
 
+// Build table cells with textContent so API values are rendered as plain text.
 function renderItems(items) {
   const tbody = document.querySelector('#items tbody');
   tbody.innerHTML = '';
@@ -36,11 +44,33 @@ function renderItems(items) {
   }
 }
 
+// Poll briefly after startup because EventSub subscriptions may be created after the page loads.
+function scheduleStartupRetry() {
+  if (startupRetryTimer || startupRetryCount >= MAX_STARTUP_RETRIES) return false;
+  startupRetryTimer = setTimeout(() => {
+    startupRetryTimer = null;
+    startupRetryCount += 1;
+    refresh();
+  }, STARTUP_RETRY_DELAY_MS);
+  return true;
+}
+
 async function refresh() {
   try {
     const data = await fetchSubs();
-    document.getElementById('summary').textContent = `Total: ${data.total}`;
-    renderItems(data.items || []);
+    const items = data.items || [];
+    const total = Number(data.total) || 0;
+    document.getElementById('summary').textContent = `Total: ${total}`;
+    renderItems(items);
+    if (total > 0) {
+      if (startupRetryTimer) clearTimeout(startupRetryTimer);
+      startupRetryTimer = null;
+      startupRetryCount = 0;
+    } else if (scheduleStartupRetry()) {
+      document.getElementById('summary').textContent = 'Total: 0 — checking again for startup subscriptions…';
+    } else {
+      document.getElementById('summary').textContent = 'Total: 0 — no subscriptions found yet. Use Refresh to check again.';
+    }
   } catch (e) {
     document.getElementById('summary').textContent = 'Error: ' + e.message;
   }

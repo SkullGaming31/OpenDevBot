@@ -12,6 +12,8 @@ const RING_BUFFER_SIZE = 500;
 const ringBuffer: LogEntry[] = [];
 const logsWindows = new Set<BrowserWindow>();
 
+// Keep a bounded recent history so a newly opened logs window can be populated
+// without retaining an unbounded stream of log entries.
 logEvents.on('log', (entry: LogEntry) => {
 	ringBuffer.push(entry);
 	if (ringBuffer.length > RING_BUFFER_SIZE) ringBuffer.shift();

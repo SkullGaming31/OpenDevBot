@@ -61,6 +61,7 @@ register.registerMetric(webhookFailureStreak as unknown as client.Gauge<string>)
 register.registerMetric(webhookFailureAlerts as unknown as client.Counter<string>);
 
 // Health check helpers
+/** Report whether the process can access its already-open SQLite connection. */
 export async function getDbHealth(): Promise<boolean> {
 	try {
 		getSqliteDatabase();

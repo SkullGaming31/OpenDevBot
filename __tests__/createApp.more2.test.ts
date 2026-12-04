@@ -49,7 +49,9 @@ describe('createApp additional uncovered branches', () => {
     const request = (await import('supertest')).default;
     const app = createApp();
 
-    const res = await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc' });
+    const authorization = await request(app).get('/api/v1/twitch');
+    const state = new URL(authorization.headers.location).searchParams.get('state');
+    const res = await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc', state: state ?? '' });
     expect(res.status).toBe(500);
     expect(res.body).toHaveProperty('details');
   });

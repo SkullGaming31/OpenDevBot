@@ -11,8 +11,6 @@ const config = {
 		'^\\.\\./src/(.*)$': '<rootDir>/src/$1',
 		'^/src/(.*)$': '<rootDir>/src/$1',
 		'^src/(.*)$': '<rootDir>/src/$1',
-		'^@twurple/chat$': '<rootDir>/__mock__/@twurple_chat.ts',
-		'^@twurple/chat/lib$': '<rootDir>/__mock__/@twurple_chat.ts',
 	},
 	// Ignore built artifacts to avoid duplicate manual mock detection
 	modulePathIgnorePatterns: ['<rootDir>/dist/'],

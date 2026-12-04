@@ -7,6 +7,10 @@ const CACHE_DURATION_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 1000;
 const TWITCH_BATCH_SIZE = 100;
 
+/**
+ * Create a resolver that prefers saved account names, then uses a bounded
+ * cache and batched Twitch lookups for IDs without a local display name.
+ */
 export function createEconomyAccountNameResolver() {
 	const cache = new Map<string, { name: string; expiresAt: number }>();
 

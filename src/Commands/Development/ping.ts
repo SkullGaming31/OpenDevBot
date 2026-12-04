@@ -1,6 +1,6 @@
 import { Command } from '../../interfaces/Command';
 import logger from '../../util/logger';
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import axios from 'axios';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
@@ -31,7 +31,7 @@ const ping: Command = {
 		const chatClient = await getChatClient();
 		const userApiClient = await getUserApi();
 
-		// Normalize channel name (Twurple may include a leading '#')
+		// Normalize channel names that include a leading '#'.
 		const normalizedChannel = channel.startsWith('#') ? channel.slice(1) : channel;
 		if (normalizedChannel !== 'canadiendragon') return;
 
@@ -99,12 +99,15 @@ async function checkTwitchApiPing(): Promise<number> {
 
 	try {
 		const tbd = await TokenModel.findOne({ user_id: '31124455' });
-		await axios.get(apiEndpoint, {
+		const clientId = process.env.TWITCH_CLIENT_ID;
+		if (!tbd?.access_token || !clientId) throw new Error('Twitch ping requires a broadcaster access token and TWITCH_CLIENT_ID');
+		const response = await fetch(apiEndpoint, {
 			headers: {
-				Authorization: `Bearer ${tbd?.access_token}`,
-				'Client-ID': process.env.TWITCH_CLIENT_ID as string
-			}
+				Authorization: `Bearer ${tbd.access_token}`,
+				'Client-Id': clientId,
+			},
 		});
+		if (!response.ok) throw new Error(`Twitch API ping failed (${response.status}): ${response.statusText}`);
 		const end = Date.now();
 		const ping = end - start;
 

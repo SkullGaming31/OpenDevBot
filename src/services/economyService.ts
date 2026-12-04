@@ -1,10 +1,12 @@
 import BankAccount, { IBankAccount } from '../database/models/bankAccount';
+import ChannelPointsRedemptionGrant from '../database/models/channelPointsRedemption';
 import TransactionLog from '../database/models/transactionLog';
 import MarketplaceItem from '../database/models/marketplaceItem';
 import { withSqliteTransaction } from '../database/sqliteConnection';
 
 export class EconomyError extends Error { }
 
+/** Find an account by Twitch user ID, creating an empty bank and wallet if absent. */
 export async function getOrCreateAccount(userId: string): Promise<IBankAccount> {
 	let acct = await BankAccount.findOne({ userId });
 	if (!acct) {
@@ -66,6 +68,58 @@ export async function withdraw(userId: string, amount: number, meta?: Record<str
 	return withSqliteTransaction(() => withdrawSync(userId, amount, meta));
 }
 
+/**
+ * Award a wallet reward once per Twitch redemption. The redemption record,
+ * wallet change, and transaction log share one SQLite transaction so retries
+ * cannot pay twice or leave a claim recorded without its currency grant.
+ */
+export async function grantChannelPointsWalletReward(
+	redemptionId: string,
+	userId: string,
+	username: string,
+	rewardTitle: string,
+	amount: number,
+): Promise<boolean> {
+	assertPositiveAmount(amount);
+	if (!redemptionId.trim() || !userId.trim()) {
+		throw new EconomyError('A Twitch redemption ID and user ID are required to grant a reward');
+	}
+
+	return withSqliteTransaction(() => {
+		if (ChannelPointsRedemptionGrant.findOne({ redemptionId }).execSync()) return false;
+
+		const existing = BankAccount.findOne({ userId }).execSync();
+		if (existing) {
+			ensureBalanceObject(existing);
+			BankAccount.findOneAndUpdate(
+				{ userId },
+				{ $set: { balance: existing.balance } },
+				{ returnDocument: 'after' },
+			).execSync();
+		}
+
+		const account = BankAccount.findOneAndUpdate(
+			{ userId },
+			{
+				$inc: { 'balance.wallet': amount },
+				$setOnInsert: { userId, username, balance: { bank: 0, wallet: 0 } },
+				$set: { updatedAt: new Date() },
+			},
+			{ upsert: true, returnDocument: 'after' },
+		).execSync();
+		if (!account) throw new EconomyError('Failed to credit channel points reward');
+
+		ChannelPointsRedemptionGrant.createSync({ redemptionId, userId, rewardTitle, amount });
+		TransactionLog.createSync({
+			type: 'reward',
+			to: userId,
+			amount,
+			meta: { source: 'twitch_channel_points', redemptionId, rewardTitle },
+		});
+		return true;
+	});
+}
+
 export async function transfer(from: string, to: string, amount: number, meta?: Record<string, unknown>) {
 	assertPositiveAmount(amount);
 	withSqliteTransaction(() => {
@@ -80,6 +134,8 @@ export async function listMarketplace() {
 }
 
 export async function buyItem(buyerId: string, itemId: string) {
+	// Debit the buyer, remove the listing, credit the seller, and log the
+	// purchase together so a failure rolls the entire exchange back.
 	return withSqliteTransaction(() => {
 		const item = MarketplaceItem.findOne({ itemId }).execSync();
 		if (!item) throw new EconomyError('Item not found');

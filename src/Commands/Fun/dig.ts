@@ -1,11 +1,12 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'node:crypto';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
+import { getEconomyCurrencyName } from '../../services/economyCurrency';
 
 const dig: Command = {
 	name: 'dig',
-	description: 'Dig up a hole and potentially win gold',
+	description: 'Dig up a hole and potentially win currency',
 	usage: '!dig [amount]',
 	/**
 	 * Executes the dig command to allow the user to dig up a hole and potentially win gold.
@@ -61,16 +62,17 @@ const dig: Command = {
 
 		// Check if the user dug up a bomb
 		if (holes[0] === 'bomb') {
+			const currencyName = await getEconomyCurrencyName();
 			// Atomically deduct from wallet only if sufficient funds (prevents pulling from bank)
 			const userIdKey = msg.userInfo?.userId ? String(msg.userInfo.userId) : undefined;
 			const debited = await (await import('../../services/balanceAdapter')).debitWallet(userIdKey ?? username, digAmount, username, channelId);
 			if (!debited) return chatClient.say(channel, `@${user}, you don't have enough wallet funds to place that bet.`);
 
 			const badLuckMessages = [
-				`You dug up a bomb and lost ${digAmount} gold. There were ${numBombs} bombs in play. Better luck next time!`,
-				`Oops! You hit a bomb and lost ${digAmount} gold. Try again soon!`,
+				`You dug up a bomb and lost ${digAmount} ${currencyName}. There were ${numBombs} bombs in play. Better luck next time!`,
+				`Oops! You hit a bomb and lost ${digAmount} ${currencyName}. Try again soon!`,
 				`Seems like you triggered a buried treasure! Unfortunately, it was a bomb. Don't give up, ${username}!`,
-				`Looks like today isn't your lucky day. You dug up a bomb and lost ${digAmount} gold. There were ${numBombs} bombs in play, Keep digging!`,
+				`Looks like today isn't your lucky day. You dug up a bomb and lost ${digAmount} ${currencyName}. There were ${numBombs} bombs in play, Keep digging!`,
 				`you avoid digging up the cache to follow a modvlog to a shed which he drops a grenade on you, you lost ${digAmount}`
 			];
 
@@ -81,6 +83,7 @@ const dig: Command = {
 		}
 
 		// If the user didn't dig up a bomb, award them with a prize
+		const currencyName = await getEconomyCurrencyName();
 		const prizeAmount = randomInt(0, digAmount * 2) + digAmount;
 		// Award prize to wallet (legacy) via adapter and confirm updated wallet
 		const userIdKey2 = msg.userInfo?.userId ? String(msg.userInfo.userId) : undefined;
@@ -88,9 +91,9 @@ const dig: Command = {
 		if (newWallet == null) {
 			// credit failed — warn and log (but still announce the prize to the user)
 			console.warn('creditWallet returned null for', userIdKey2 ?? username, 'amount', prizeAmount);
-			await chatClient.say(channel, `You dug up the cache and won ${prizeAmount} gold! (Note: failed to apply to your wallet) You managed to avoid ${numBombs} bombs.`);
+			await chatClient.say(channel, `You dug up the cache and won ${prizeAmount} ${currencyName}! (Note: failed to apply to your wallet) You managed to avoid ${numBombs} bombs.`);
 		} else {
-			await chatClient.say(channel, `You dug up the cache and won ${prizeAmount} gold! You managed to avoid ${numBombs} bombs.`);
+			await chatClient.say(channel, `You dug up the cache and won ${prizeAmount} ${currencyName}! You managed to avoid ${numBombs} bombs.`);
 		}
 		return;
 	}

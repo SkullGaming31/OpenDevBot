@@ -4,7 +4,7 @@ describe('EventSub reconnection logic', () => {
 		jest.clearAllMocks();
 	});
 
-	test('keeps the existing listener when Twurple reports a socket disconnect', async () => {
+	test('keeps the existing listener when the native socket disconnects', async () => {
 		jest.doMock('../src/util/constants', () => ({
 			broadcasterInfo: [], moderatorIDs: [],
 			PromoteWebhookID: '1', PromoteWebhookToken: 't',
@@ -25,7 +25,7 @@ describe('EventSub reconnection logic', () => {
 			onSubscriptionDeleteSuccess() {}
 			onSubscriptionDeleteFailure() {}
 		}
-		jest.doMock('@twurple/eventsub-ws', () => ({ EventSubWsListener: MockEventSubWsListener }));
+		jest.doMock('../src/twitch/eventSubClient', () => ({ TwitchEventSubClient: MockEventSubWsListener }));
 		const { getEventSubs } = await import('../src/EventSubEvents');
 		const listener = await getEventSubs();
 		instances[0].disconnect?.('user-1', new Error('test disconnect'));

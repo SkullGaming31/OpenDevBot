@@ -52,4 +52,15 @@ describe('admin authentication boundary', () => {
 		expect((await request(app).get('/api/v1/admin/status').set('x-admin-token', 'synthetic-session-token')).status).toBe(401);
 		expect((await request(app).get('/api/v1/admin/status').set('x-admin-token', 'synthetic-new-token')).status).toBe(200);
 	});
+
+	it('does not rate-limit the frequently polled authenticated dashboard status endpoint', async () => {
+		const app = createApp({ localAdminToken: 'synthetic-session-token' });
+		const responses = await Promise.all(
+			Array.from({ length: 110 }, () =>
+				request(app).get('/api/v1/admin/status').set('x-admin-token', 'synthetic-session-token')
+			)
+		);
+
+		expect(responses.every(response => response.status === 200)).toBe(true);
+	});
 });

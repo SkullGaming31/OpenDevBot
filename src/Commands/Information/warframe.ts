@@ -1,4 +1,4 @@
-import { ChatMessage } from '@twurple/chat/lib';
+import type { ChatMessage } from '../../twitch/types';
 import { getUserApi } from '../../api/userApiClient';
 import { getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
@@ -131,7 +131,7 @@ const warframe: Command = {
 		const GLOBAL_MAX_REQUESTS = process.env.WARFRAME_GLOBAL_MAX ? Number(process.env.WARFRAME_GLOBAL_MAX) : 30; // 30 requests per window
 
 
-		if (channel !== '#canadiendragon') return;
+		if (channel !== 'canadiendragon') return;
 
 		const display = msg.userInfo.displayName;
 		switch (args[0]) {

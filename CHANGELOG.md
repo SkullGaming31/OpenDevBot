@@ -1,7 +1,13 @@
 # Changelog for OpenDevBot
 
-## 0.9.2 - Unreleased
+## 0.9.3 - Unreleased
 
+- Replace Twurple with an application-owned Twitch integration for OAuth/token refresh, Helix API requests, IRC chat, and EventSub WebSockets.
+- Add persistent EventSub WebSocket session management, subscription reconciliation, lifecycle cleanup, and retry handling.
+- Match EventSub redemption notifications when Twitch includes an empty optional reward filter, and grant the `Check In` reward once per redemption.
+- Add a configurable economy currency name and improve wallet/account handling and transaction records.
+- Expand the Control Room with nested in-app documentation, EventSub startup refresh, and improved administration views.
+- Remove successful Check In and redemption receipt messages from routine logs while retaining warning and error diagnostics.
 - Replace `better-sqlite3` with Node's built-in SQLite API. Existing SQLite databases remain compatible; Node.js 22.13 or newer is required.
 - Honor `ENABLE_CHAT` and `ENABLE_EVENTSUB` as explicit true/false flags during startup and account changes.
 - Add a Windows x64 installer build and CI installation smoke test, with per-user configuration and data.
