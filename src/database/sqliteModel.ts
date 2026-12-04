@@ -127,6 +127,8 @@ export interface SqliteModel<T> {
 	countDocuments(filter?: Filter): SQLiteQuery<number>;
 }
 
+// These helpers implement the subset of document-store operators used by the
+// app, keeping model behavior consistent across its SQLite-backed collections.
 function encode(value: unknown): unknown {
 	if (value instanceof Date) return { __sqliteDate: value.toISOString() };
 	if (Array.isArray(value)) return value.map(encode);
@@ -267,6 +269,11 @@ function project<T>(document: StoredDocument, projection?: Projection): T {
 	return result as T;
 }
 
+/**
+ * Build a document-model facade over the shared SQLite table. Collection names
+ * partition records while the facade preserves the query/update API used by
+ * existing application models.
+ */
 export function createSqliteModel<T extends object>(collection: string, options: ModelOptions<T> = {}): SqliteModel<T> {
 	const db = () => getSqliteDatabase();
 	const ensureTable = () => {

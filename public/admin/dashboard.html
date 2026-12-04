@@ -263,6 +263,109 @@
       font-weight: 700;
     }
 
+    main.docs-main {
+      display: block;
+      max-width: 1180px;
+    }
+
+    .docs-layout {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .docs-nav {
+      padding: 10px;
+      position: sticky;
+      top: 16px;
+    }
+
+    .docs-nav-item {
+      width: 100%;
+      display: block;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-dim);
+      font: 600 13px var(--sans);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .docs-nav-item:hover,
+    .docs-nav-item.active {
+      background: var(--panel-raised);
+      color: var(--text);
+    }
+
+    .docs-content {
+      min-width: 0;
+    }
+
+    .docs-copy h3 {
+      margin: 18px 0 6px;
+      font-size: 14px;
+    }
+
+    .docs-copy h3:first-child {
+      margin-top: 0;
+    }
+
+    .docs-copy p,
+    .docs-copy li {
+      color: var(--text-dim);
+      font-size: 13px;
+      line-height: 1.65;
+    }
+
+    .docs-copy ul,
+    .docs-copy ol {
+      padding-left: 20px;
+      margin: 8px 0 0;
+    }
+
+    .docs-copy code {
+      color: var(--ok);
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .docs-code {
+      margin: 10px 0;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel-raised);
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+
+    .docs-callout {
+      margin-top: 14px;
+      padding: 11px 13px;
+      border: 1px solid rgba(243, 185, 95, 0.3);
+      border-radius: 9px;
+      background: var(--warn-soft);
+      color: var(--text-dim);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    @media (max-width: 800px) {
+      .docs-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .docs-nav {
+        position: static;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
     .user-chip {
       display: flex;
       align-items: center;
@@ -655,6 +758,7 @@
         const userSignup = ref(null);
         const botSignup = ref(null);
         const activeView = ref('dashboard');
+        const docsPage = ref('getting-started');
 
         const channels = ref(['skullgaming31', 'opendevbot']);
         const joinInput = ref('');
@@ -681,6 +785,7 @@
         const economyLoading = ref(false);
         const economyPageCount = computed(() => Math.max(1, Math.ceil(economyTotal.value / economyLimit)));
 
+        // Load one paginated economy-account page and keep the current page in range.
         async function loadEconomy() {
           economyError.value = '';
           economyLoading.value = true;
@@ -761,6 +866,7 @@
         const modalMessage = ref('');
         function showModal(msg) { modalMessage.value = msg; modalVisible.value = true; }
         function hideModal() { modalVisible.value = false; modalMessage.value = ''; }
+        // Resolve true/false from either the Electron modal bridge or the browser fallback.
         function showConfirmModal(msg) {
           return new Promise(resolve => {
             // Prefer the native modal bridge when available (Electron)
@@ -827,6 +933,7 @@
 
         const accountActionPending = ref('');
 
+        // Sign out locally or revoke Twitch authorization, then refresh dependent account lists.
         async function changeSignupAccount(type, revoke) {
           const account = type === 'bot' ? botSignup.value : userSignup.value;
           if (!hasBridge || !account?.userId || accountActionPending.value) return;
@@ -939,6 +1046,26 @@
           return esItems.value.slice(start, start + esLimit);
         });
         const eventSubResetting = ref(false);
+        const eventSubWaitingForStartup = ref(false);
+        const EVENTSUB_STARTUP_RETRY_DELAY_MS = 10_000;
+        const MAX_EVENTSUB_STARTUP_RETRIES = 8;
+        let eventSubStartupRetryCount = 0;
+        let eventSubStartupRetryTimer = null;
+
+        // Retry the initial EventSub list request while startup subscriptions are still being created.
+        function scheduleEventSubStartupRetry() {
+          if (eventSubStartupRetryTimer || eventSubStartupRetryCount >= MAX_EVENTSUB_STARTUP_RETRIES) {
+            eventSubWaitingForStartup.value = false;
+            return false;
+          }
+          eventSubWaitingForStartup.value = true;
+          eventSubStartupRetryTimer = setTimeout(() => {
+            eventSubStartupRetryTimer = null;
+            eventSubStartupRetryCount += 1;
+            loadEventSubs();
+          }, EVENTSUB_STARTUP_RETRY_DELAY_MS);
+          return true;
+        }
 
         async function loadEventSubs() {
           if (!hasBridge) return;
@@ -947,9 +1074,17 @@
             esItems.value = res.items || [];
             esTotal.value = res.total || esItems.value.length;
             esPage.value = 1;
+            if (esItems.value.length > 0) {
+              if (eventSubStartupRetryTimer) clearTimeout(eventSubStartupRetryTimer);
+              eventSubStartupRetryTimer = null;
+              eventSubStartupRetryCount = 0;
+              eventSubWaitingForStartup.value = false;
+            } else {
+              scheduleEventSubStartupRetry();
+            }
           } catch (e) {
-            // ignore; keep previous state
             console.debug('Failed to load eventsubs', e);
+            eventSubWaitingForStartup.value = false;
           }
         }
 
@@ -1023,6 +1158,7 @@
           }
         };
 
+        // Merge saved partial settings with defaults so new options work for older configurations.
         function normalizeMonitorSettings(settings) {
           const parsed = settings && typeof settings === 'object' ? settings : {};
           return {
@@ -1046,6 +1182,7 @@
         const economyCurrencyError = ref('');
         const economyCurrencySaving = ref(false);
 
+        // Read the persisted economy label for the control-room settings panel.
         async function loadEconomyCurrency() {
           if (!hasBridge) return;
           try {
@@ -1192,6 +1329,7 @@
         // derive a normalized event type key used for visibility and per-event limits
         function eventTypeKey(ev) { try { return eventType(ev); } catch { return eventKey(ev); } }
 
+        // Apply visibility, threshold, and retention settings before adding an event to the live feed.
         function pushMonitor(entry) {
           const key = eventTypeKey(entry.event);
           // skip if this event type is hidden
@@ -1248,6 +1386,7 @@
           return labels[key] || key.replace(/[_-]+/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
         }
 
+        // Convert heterogeneous chat/EventSub payloads into concise monitor-feed text.
         function eventSummary(ev, payload) {
           const key = eventType(ev);
           const details = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
@@ -1470,17 +1609,18 @@
 
         onUnmounted(() => {
           if (refreshInterval) clearInterval(refreshInterval);
+          if (eventSubStartupRetryTimer) clearTimeout(eventSubStartupRetryTimer);
         });
 
         return {
-          userSignup, botSignup, activeView, channels, joinInput, status, items, page, total, totalPages, queueTestSubmitting,
+          userSignup, botSignup, activeView, docsPage, channels, joinInput, status, items, page, total, totalPages, queueTestSubmitting,
           selected, toast, signUp, signOutAccount, revokeAccount, accountActionPending, joinChannel, partChannel, setStatus, toggleSelect,
           requeue, remove, queueDryRunSamples, fmtTime, limit, botStatus, liveUptimeSeconds, formatUptime, openLogs,
           // Live monitor
           monitorFeed, chatFeed, eventMonitorFeed, monitorSettings, settingsError, loadMonitorSettings, saveMonitorSettings, resetMonitorSettings, clearMonitor, eventType, eventLabel, eventIcon, eventColor, showAllEvents, hideAllEvents,
           economyCurrencyName, economyCurrencyError, economyCurrencySaving, loadEconomyCurrency, saveEconomyCurrency,
           // EventSub panel bindings
-          esItems, esTotal, esPage, esPageItems, esTotalPages, loadEventSubs, resetEventSubs, eventSubResetting, esPrevPage, esNextPage,
+          esItems, esTotal, esPage, esPageItems, esTotalPages, loadEventSubs, resetEventSubs, eventSubResetting, eventSubWaitingForStartup, esPrevPage, esNextPage,
           // Economy
           economyAccounts, economyTotal, economyPage, economyLimit, economyPageCount, economyError, economyLoading, loadEconomy,
           editAccount, deleteAccount, // expose edit/delete handlers to template
@@ -1506,6 +1646,7 @@
         <button class="nav-item" :class="{ active: activeView === 'live' }" @click="activeView='live'">Live</button>
         <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy(), loadEconomyCurrency())">Economy</button>
         <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="(activeView='settings', loadMonitorSettings())">Settings</button>
+        <button class="nav-item" :class="{ active: activeView === 'docs' }" @click="activeView='docs'">Docs</button>
       </div>
       <div class="header-right">
         <button class="btn btn-ghost" @click="openLogs">Logs</button>
@@ -1694,7 +1835,7 @@
               </tr>
             </tbody>
           </table>
-          <div v-else class="empty">No subscriptions found</div>
+          <div v-else class="empty">{{ eventSubWaitingForStartup ? 'No subscriptions found yet. Checking again automatically…' : 'No subscriptions found' }}</div>
           <div class="queue-foot">
             <span class="page-info">page {{ esPage }} / {{ esTotalPages }} · {{ esTotal }} total</span>
             <div class="pager">
@@ -1853,12 +1994,11 @@
           </div>
           <div class="panel-body">
             <div v-if="economyCurrencyError" class="empty" style="color:var(--danger)">{{ economyCurrencyError }}</div>
-            <label for="economy-currency-name">Name displayed for the bot's economy balance (default: points)</label>
+            <label for="economy-currency-name">Currency name</label>
             <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
               <input id="economy-currency-name" type="text" maxlength="32" v-model="economyCurrencyName" style="flex:1;background:var(--panel-raised);border:1px solid var(--line);color:var(--text);padding:8px;border-radius:8px" />
               <button class="btn btn-primary" :disabled="economyCurrencySaving" @click="saveEconomyCurrency">{{ economyCurrencySaving ? 'Saving…' : 'Save' }}</button>
             </div>
-            <div style="margin-top:8px;font-size:12px;color:var(--text-dim)">This name is used in economy command messages and dashboard balances. Twitch channel points are separate.</div>
           </div>
         </section>
         <section class="panel">
@@ -1907,6 +2047,158 @@
             </div>
           </div>
         </section>
+      </div>
+    </main>
+
+    <main v-if="activeView === 'docs'" class="docs-main">
+      <section class="panel" style="margin-bottom:18px">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">Help center</div>
+            <h2>OpenDevBot documentation</h2>
+          </div>
+        </div>
+        <div class="panel-body docs-copy">
+          <p>Guides for people using the bot in Twitch chat and for operators managing this local app.</p>
+        </div>
+      </section>
+
+      <div class="docs-layout">
+        <nav class="panel docs-nav" aria-label="Documentation sections">
+          <button class="docs-nav-item" :class="{ active: docsPage === 'getting-started' }" @click="docsPage='getting-started'">Getting started</button>
+          <button class="docs-nav-item" :class="{ active: docsPage === 'commands' }" @click="docsPage='commands'">Chat commands</button>
+          <button class="docs-nav-item" :class="{ active: docsPage === 'economy' }" @click="docsPage='economy'">Economy</button>
+          <button class="docs-nav-item" :class="{ active: docsPage === 'dashboard' }" @click="docsPage='dashboard'">Control Room</button>
+          <button class="docs-nav-item" :class="{ active: docsPage === 'setup' }" @click="docsPage='setup'">Setup &amp; configuration</button>
+          <button class="docs-nav-item" :class="{ active: docsPage === 'troubleshooting' }" @click="docsPage='troubleshooting'">Troubleshooting</button>
+        </nav>
+
+        <div class="docs-content">
+          <section v-if="docsPage === 'getting-started'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">Overview</div>
+                <h2>Getting started</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <h3>For chat users</h3>
+              <p>Send a command in the bot's Twitch channel. Commands start with <code>!</code>. Use <code>!help</code> in chat to see the commands currently available to you.</p>
+
+              <h3>For operators</h3>
+              <p>Connect the broadcaster with <strong>Sign Up (User)</strong> and the account that sends chat messages with <strong>Sign Up Bot</strong>. Configure Twitch application credentials and integration flags before expecting chat or EventSub features to work.</p>
+              <p>Use the sections on the left for specific guides to commands, the economy, Control Room pages, setup, and troubleshooting.</p>
+            </div>
+          </section>
+
+          <section v-if="docsPage === 'commands'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">For chat users</div>
+                <h2>Chat commands</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <p>Commands begin with <code>!</code>. Run <code>!help</code> in chat for the current command list.</p>
+              <h3>Examples</h3>
+              <ul>
+                <li>Channel and account info: <code>!uptime</code>, <code>!followage</code>, <code>!watchtime</code>, <code>!socials</code></li>
+                <li>Warframe info: <code>!warframe about</code>, <code>!warframe lore</code>, <code>!warframe frames Excalibur</code></li>
+                <li>Economy: <code>!bank</code>, <code>!bank deposit 100</code>, <code>!bank withdraw 50</code>, <code>!bank transfer @viewer 25</code></li>
+                <li>Games: <code>!hangman start</code>, <code>!gamble 10</code>, <code>!duel @viewer 10</code></li>
+              </ul>
+              <h3>Permissions</h3>
+              <p>Some commands have cooldowns or require broadcaster/moderator permissions. If a command is denied, ask a channel moderator.</p>
+            </div>
+          </section>
+
+          <section v-if="docsPage === 'economy'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">For chat users and operators</div>
+                <h2>Economy</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <h3>For chat users</h3>
+              <p><code>!bank</code> shows your bank and wallet balances. Use <code>!bank deposit 100</code> or <code>!bank withdraw 50</code> to move funds, and <code>!bank transfer @viewer 25</code> to transfer bank funds to another user.</p>
+              <h3>For operators</h3>
+              <p>The <strong>Economy</strong> tab displays accounts and lets you set the currency name used in bot messages and dashboard balances. The default name is <code>points</code>. This bot economy is separate from Twitch Channel Points.</p>
+              <p>When EventSub is connected, redeeming the Twitch Channel Points reward named <code>Check In</code> grants <strong>150</strong> bot currency to the viewer's wallet. The reward title is matched without regard to capitalization, the Twitch point cost does not change the grant, and repeated delivery of the same redemption is paid only once.</p>
+              <p>Account balance edits and deletes affect the local SQLite database. Use them carefully.</p>
+            </div>
+          </section>
+
+          <section v-if="docsPage === 'dashboard'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">For operators</div>
+                <h2>Control Room</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <ul>
+                <li><strong>Dashboard:</strong> check bot status, connected accounts, queued webhook work, and EventSub subscriptions.</li>
+                <li><strong>Live:</strong> view chat and EventSub activity.</li>
+                <li><strong>Economy:</strong> inspect balances and set the economy currency name.</li>
+                <li><strong>Settings:</strong> adjust live-monitor filters and account/admin-token settings.</li>
+                <li><strong>Logs:</strong> open application logs to diagnose startup, authentication, chat, or EventSub issues.</li>
+              </ul>
+              <p>If the EventSub list is empty during startup, the dashboard checks again automatically for a short period while subscriptions are being created.</p>
+            </div>
+          </section>
+
+          <section v-if="docsPage === 'setup'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">For operators</div>
+                <h2>Setup and configuration</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <h3>Twitch accounts</h3>
+              <p>Use <strong>Sign Up (User)</strong> for the broadcaster account and <strong>Sign Up Bot</strong> for the account that sends chat messages. The callback URL configured in Twitch Developer Console must match <code>TWITCH_REDIRECT_URL</code>.</p>
+
+              <h3>Environment</h3>
+              <p>Keep credentials in the local <code>.env</code> file. Set the Twitch application credentials and the integration flags you want enabled:</p>
+              <div class="docs-code">
+                <code>TWITCH_CLIENT_ID=…</code><br>
+                <code>TWITCH_CLIENT_SECRET=…</code><br>
+                <code>TWITCH_REDIRECT_URL=http://localhost:&lt;PORT&gt;/api/v1/auth/twitch/callback</code><br>
+                <code>ENVIRONMENT=dev</code><br>
+                <code>ENABLE_CHAT=true</code><br>
+                <code>ENABLE_EVENTSUB=true</code>
+              </div>
+              <p>Chat and EventSub are independent; set either flag to <code>false</code> to disable it. The app uses SQLite for local data. Electron stores its database in the app's user data folder.</p>
+
+              <h3>Development commands</h3>
+              <div class="docs-code">
+                <code>npm run electron:dev</code><br>
+                <code>npm test</code><br>
+                <code>npm run typecheck</code><br>
+                <code>npm run electron:build</code>
+              </div>
+            </div>
+          </section>
+
+          <section v-if="docsPage === 'troubleshooting'" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">For operators</div>
+                <h2>Troubleshooting</h2>
+              </div>
+            </div>
+            <div class="panel-body docs-copy">
+              <ul>
+                <li><strong>Chat is quiet:</strong> confirm <code>ENABLE_CHAT=true</code>, check the bot account is connected, and verify it joined the channel.</li>
+                <li><strong>Events are missing:</strong> confirm <code>ENABLE_EVENTSUB=true</code>, check the broadcaster account and permissions, then inspect the EventSub list and Logs.</li>
+                <li><strong>Sign-up fails:</strong> verify the Twitch client ID/secret and that the registered redirect URL exactly matches <code>TWITCH_REDIRECT_URL</code>.</li>
+                <li><strong>Dashboard errors:</strong> open Logs and check for admin API, database, or rate-limit errors.</li>
+              </ul>
+              <div class="docs-callout"><strong>Keep credentials private.</strong> Never share Twitch client secrets, access/refresh tokens, webhook tokens, or admin API tokens in screenshots, chat, or bug reports.</div>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
 

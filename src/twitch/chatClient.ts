@@ -8,6 +8,7 @@ type ChannelHandler = (channel: string, user: string) => void | Promise<void>;
 type QueuedLine = { line: string; resolve: () => void; reject: (error: Error) => void };
 type IrcMessage = { tags: Record<string, string>; prefix: string; command: string; params: string[]; trailing: string };
 
+/** Parse Twitch's IRC tags, prefix, command, parameters, and trailing message. */
 function parseIrcLine(line: string): IrcMessage | null {
 	let rest = line;
 	const tags: Record<string, string> = {};
@@ -40,6 +41,10 @@ function badge(tags: Record<string, string>, name: string): boolean {
 	return (tags['badges'] ?? '').split(',').some(value => value.startsWith(`${name}/`));
 }
 
+/**
+ * Owns the secure IRC connection, reconnect lifecycle, channel membership,
+ * incoming event dispatch, and rate-limited outgoing chat queue.
+ */
 export class TwitchChatClient {
 	private socket: TLSSocket | null = null;
 	private buffer = '';

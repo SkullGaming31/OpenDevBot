@@ -4,6 +4,7 @@ import { getSqliteDatabase } from '../database/sqliteConnection';
 export const DEFAULT_ECONOMY_CURRENCY_NAME = 'points';
 const ECONOMY_SETTINGS_ID = 'dashboard-economy';
 
+/** Read the configured label, defaulting when startup has not opened SQLite yet. */
 export async function getEconomyCurrencyName(): Promise<string> {
 	try {
 		getSqliteDatabase();
@@ -21,6 +22,7 @@ export async function getEconomyCurrencyName(): Promise<string> {
 		: DEFAULT_ECONOMY_CURRENCY_NAME;
 }
 
+/** Persist the trimmed currency label in the dashboard settings document. */
 export async function saveEconomyCurrencyName(currencyName: string): Promise<string> {
 	const normalizedName = currencyName.trim();
 	const document = new DashboardSettings({

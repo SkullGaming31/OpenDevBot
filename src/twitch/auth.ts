@@ -17,6 +17,10 @@ function normalizeScopes(scope: string[] | string | undefined): string[] {
 	return [];
 }
 
+/**
+ * Loads Twitch credentials from SQLite, selects the account needed by each
+ * request, and refreshes expired access tokens while persisting token rotation.
+ */
 export class TwitchTokenManager {
 	private readonly tokens = new Map<string, StoredToken>();
 	private readonly refreshes = new Map<string, Promise<string>>();
@@ -32,6 +36,7 @@ export class TwitchTokenManager {
 		return new TwitchTokenManager(tokens);
 	}
 
+	/** Return a valid token, sharing concurrent refreshes for the same account. */
 	async getAccessToken(preferredUserId?: string, requirePreferredUser = false): Promise<string> {
 		const token = await this.selectToken(preferredUserId, !requirePreferredUser);
 		if (!token) throw new Error('No Twitch access token is available in the database');
@@ -53,6 +58,7 @@ export class TwitchTokenManager {
 		}
 	}
 
+	/** Resolve the bot account's IRC login and current OAuth access token. */
 	async getChatCredentials(): Promise<{ accessToken: string; login: string }> {
 		const token = await this.selectToken(BOT_USER_ID, false);
 		if (!token) throw new Error(`No Twitch chat token is available for bot user ${BOT_USER_ID}`);

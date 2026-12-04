@@ -218,6 +218,7 @@ app.on('before-quit', (event) => {
 	shutdownStarted = true;
 
 	void (async () => {
+		// Stop background work and network clients in dependency order before Electron exits.
 		const cleanupSteps: Array<[string, () => Promise<void>]> = [
 			['EventSub retry worker', stopRetryWorker],
 			['EventSub listener', shutdownTwitchEventSub],

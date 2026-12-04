@@ -3,6 +3,9 @@ import { closeSqliteDatabase, openSqliteDatabase } from '../src/database/sqliteC
 import { deleteExpiredInjuries } from '../src/services/injuryCleanup';
 
 describe('injury cleanup', () => {
+	let originalTtl: string | undefined;
+	let originalRemoveEmpty: string | undefined;
+
 	beforeAll(() => {
 		openSqliteDatabase(':memory:');
 	});
@@ -12,7 +15,18 @@ describe('injury cleanup', () => {
 	});
 
 	beforeEach(async () => {
+		originalTtl = process.env.INJURY_TTL_MS;
+		originalRemoveEmpty = process.env.INJURY_REMOVE_EMPTY;
+		delete process.env.INJURY_TTL_MS;
+		delete process.env.INJURY_REMOVE_EMPTY;
 		await InjuryModel.deleteMany({});
+	});
+
+	afterEach(() => {
+		if (originalTtl === undefined) delete process.env.INJURY_TTL_MS;
+		else process.env.INJURY_TTL_MS = originalTtl;
+		if (originalRemoveEmpty === undefined) delete process.env.INJURY_REMOVE_EMPTY;
+		else process.env.INJURY_REMOVE_EMPTY = originalRemoveEmpty;
 	});
 
 	test('removes injuries older than TTL', async () => {
@@ -37,5 +51,30 @@ describe('injury cleanup', () => {
 		expect(docs).toHaveLength(1);
 		expect(docs[0].injuries).toHaveLength(1);
 		expect(docs[0].injuries[0].description).toBe('recent');
+	});
+
+	test('removes documents left empty only when explicitly configured', async () => {
+		const now = Date.now();
+		await InjuryModel.create([
+			{
+				participantName: 'expired-only',
+				injuries: [{ severity: 'high', duration: 10, description: 'expired', timestamp: now - 10 * 24 * 60 * 60 * 1000 }],
+			},
+			{
+				participantName: 'still-injured',
+				injuries: [{ severity: 'low', duration: 5, description: 'recent', timestamp: now - 60 * 60 * 1000 }],
+			},
+		]);
+		process.env.INJURY_TTL_MS = String(7 * 24 * 60 * 60 * 1000);
+		process.env.INJURY_REMOVE_EMPTY = 'true';
+
+		await deleteExpiredInjuries();
+
+		const docs = await InjuryModel.find({});
+		expect(docs).toHaveLength(1);
+		expect(docs[0]).toMatchObject({
+			participantName: 'still-injured',
+			injuries: [{ description: 'recent' }],
+		});
 	});
 });

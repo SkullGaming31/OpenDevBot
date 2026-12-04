@@ -434,6 +434,8 @@ function registerCommand(newCommand: Command, name: string) {
 
 // holds the ChatClient
 let chatClientInstance: ChatClient | undefined;
+
+/** Return the current client without creating or reconnecting it. */
 export function getExistingChatClient(): ChatClient | undefined {
 	return chatClientInstance;
 }

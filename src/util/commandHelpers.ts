@@ -8,18 +8,21 @@ export type ChannelEditor = {
 	displayName?: string;
 };
 
+/** Split a prefixed chat message into its normalized command name and arguments. */
 export function parseCommandText(text: string): { args: string[]; commandName?: string } {
 	const args = text.slice(1).split(' ');
 	const commandName = args.shift()?.toLowerCase();
 	return { args, commandName };
 }
 
+/** Return the remaining cooldown as whole seconds, clamped to zero when ready. */
 export function getCooldownRemaining(lastExecuted: number | undefined, cooldownMs: number, nowMs: number): number {
 	if (!lastExecuted || cooldownMs <= 0) return 0;
 	const remainingSeconds = Math.ceil((lastExecuted + cooldownMs - nowMs) / 1000);
 	return remainingSeconds > 0 ? remainingSeconds : 0;
 }
 
+/** Apply moderator, broadcaster, editor, and developer-channel command rules. */
 export function checkCommandPermission(
 	command: Command,
 	isModerator: boolean,

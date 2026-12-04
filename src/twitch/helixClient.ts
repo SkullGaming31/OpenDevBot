@@ -61,6 +61,11 @@ function mapStream(row: TwitchRecord): TwitchStream {
 	};
 }
 
+/**
+ * Typed application-facing wrapper around Twitch Helix endpoints. It owns
+ * request authentication, query serialization, bounded GET retries, and
+ * conversion from Helix records to the app's Twitch types.
+ */
 export class TwitchApiClient {
 	private constructor(private readonly auth: TwitchTokenManager) {}
 
@@ -68,6 +73,7 @@ export class TwitchApiClient {
 		return new TwitchApiClient(await getAuthProvider());
 	}
 
+	/** Send an authenticated Helix request and surface Twitch/API failures. */
 	private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
 		const clientId = process.env.TWITCH_CLIENT_ID;
 		if (!clientId) throw new Error('TWITCH_CLIENT_ID is not configured');

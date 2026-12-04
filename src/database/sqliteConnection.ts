@@ -13,6 +13,7 @@ class ApplicationDatabase extends DatabaseSync {
 	}
 }
 
+/** Open the process-wide SQLite connection, creating its parent directory as needed. */
 export function openSqliteDatabase(
 	databasePath = process.env.SQLITE_DB_PATH || 'data/opendevbot.sqlite',
 ): DatabaseSync {
@@ -48,6 +49,10 @@ export function getSqliteDatabase(): DatabaseSync {
 	return activeDatabase;
 }
 
+/**
+ * Run work in a savepoint so nested callers remain transactional without
+ * issuing conflicting top-level BEGIN/COMMIT statements.
+ */
 export function withSqliteTransaction<T>(operation: () => T): T {
 	const database = getSqliteDatabase();
 	const savepoint = `opendevbot_${++savepointId}`;

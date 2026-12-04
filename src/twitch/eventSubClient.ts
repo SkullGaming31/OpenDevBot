@@ -52,8 +52,13 @@ export interface EventSubSubscriptionRemovalResult {
 const EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=30';
 const KEEPALIVE_GRACE_MS = 2000;
 
+/** Stable key for deduplicating registrations with equivalent conditions. */
 function registrationKey(type: string, condition: Record<string, string>): string {
-	return `${type}:${Object.entries(condition).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join('&')}`;
+	const entries = Object.entries(condition)
+		// Twitch returns an empty reward_id for subscriptions covering every reward.
+		.filter(([key, value]) => key !== 'reward_id' || value !== '')
+		.sort(([a], [b]) => a.localeCompare(b));
+	return `${type}:${entries.map(([key, value]) => `${key}=${value}`).join('&')}`;
 }
 
 function userView(user: TwitchUser): TwitchUser {
@@ -96,6 +101,10 @@ export interface TwitchEventSubListener {
 	onSubscriptionDeleteFailure(handler: SubscriptionHandler): void;
 }
 
+/**
+ * Manages one authenticated user's EventSub websocket session, including
+ * reconnect/migration, notification dispatch, and subscription reconciliation.
+ */
 class TwitchEventSubSessionClient implements TwitchEventSubListener {
 	private socket: WebSocket | null = null;
 	private previousSocket: WebSocket | null = null;
@@ -295,7 +304,18 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 			if (!subscription || !event) return;
 			const key = registrationKey(subscription.type, subscription.condition ?? {});
 			const registration = this.registrations.get(key);
-			if (!registration || this.pausedAuthUsers.has(registration.authUserId)) return;
+			if (!registration || this.pausedAuthUsers.has(registration.authUserId)) {
+				if (subscription.type === 'channel.channel_points_custom_reward_redemption.add') {
+					logger.warn('Twitch Channel Points redemption notification has no active local handler', {
+						authUserId: this.sessionUserId,
+						subscriptionId: subscription.id,
+						condition: subscription.condition,
+						handlerRegistered: Boolean(registration),
+						paused: Boolean(registration && this.pausedAuthUsers.has(registration.authUserId)),
+					});
+				}
+				return;
+			}
 			const wrapped = this.wrapEvent(subscription.type, event);
 			for (const handler of registration.handlers) await this.invoke(() => handler(wrapped));
 		}
@@ -491,13 +511,15 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 					sessionId,
 					authUserId: registration.authUserId,
 				});
-				logger.info('Created Twitch EventSub subscription', {
-					id: created.id,
-					type: created.type,
-					authUserId: registration.authUserId,
-					sessionId,
-					trigger,
-				});
+				if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
+					logger.info('Created Twitch EventSub subscription', {
+						id: created.id,
+						type: created.type,
+						authUserId: registration.authUserId,
+						sessionId,
+						trigger,
+					});
+				}
 				current.data.push(created);
 				current.total++;
 				current.totalCost += Number(created.cost ?? 0);
@@ -567,6 +589,7 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 	onSubscriptionDeleteFailure(handler: SubscriptionHandler): void { this.deleteFailureHandlers.push(handler); }
 }
 
+/** Routes the listener API to persistent websocket sessions, one per auth user. */
 export class TwitchEventSubClient implements TwitchEventSubListener {
 	private started = false;
 	private readonly sessions = new Map<string, TwitchEventSubSessionClient>();

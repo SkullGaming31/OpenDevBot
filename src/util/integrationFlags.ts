@@ -1,5 +1,6 @@
 import logger from './logger';
 
+/** Treat only explicit true as enabled so unset or malformed flags fail closed. */
 export function isIntegrationEnabled(name: 'ENABLE_CHAT' | 'ENABLE_EVENTSUB'): boolean {
 	const value = process.env[name]?.trim().toLowerCase();
 	if (!value || value === 'false') return false;

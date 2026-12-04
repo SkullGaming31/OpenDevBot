@@ -5,7 +5,7 @@ config({ path: '.env', encoding: 'utf8', quiet: true });
 
 import type { ApiClient, UserIdResolvable, EventSubWsListener } from './twitch/types';
 import { TwitchEventSubClient } from './twitch/eventSubClient';
-import type { EventSubSubscriptionRemovalResult, TwitchEvent } from './twitch/eventSubClient';
+import type { EventSubSubscriptionRemovalResult, TwitchEvent, TwitchEventSubListener } from './twitch/eventSubClient';
 import logger from './util/logger';
 import { lurkingUsers } from './Commands/Information/lurk';
 import { getUserApi } from './api/userApiClient';
@@ -13,6 +13,7 @@ import { getExistingChatClient } from './chat';
 import { LurkMessageModel } from './database/models/LurkModel';
 import ChannelModel from './database/models/channel';
 import { creditWallet } from './services/balanceAdapter';
+import { grantChannelPointsWalletReward } from './services/economyService';
 import { broadcasterInfo, moderatorIDs, initializeConstants, openDevBotID, PromoteWebhookID, PromoteWebhookToken, TwitchActivityWebhookID, TwitchActivityWebhookToken } from './util/constants';
 import { sleep } from './util/util';
 import { SubscriptionModel } from './database/models/eventSubscriptions';
@@ -22,6 +23,9 @@ import subscriptionLimiter from './EventSub/subscriptionLimiter';
 import FollowMessage from './database/models/followMessages';
 import { broadcast } from './util/monitorBroadcaster';
 import { isIntegrationEnabled } from './util/integrationFlags';
+
+const CHECK_IN_REWARD_TITLE = 'check in';
+const CHECK_IN_CURRENCY_AMOUNT = 150;
 
 async function sendEventSubChatMessage(channel: string, message: string): Promise<void> {
 	if (!isIntegrationEnabled('ENABLE_CHAT')) return;
@@ -75,6 +79,7 @@ function beginStreamTransition(broadcasterId: string) {
 	};
 }
 
+/** Create the persistent EventSub listener and register app event handlers. */
 export async function initializeTwitchEventSub(): Promise<void> {
 	const userApiClient = await getUserApi();
 	const eventSubListener = await getEventSubs();
@@ -767,55 +772,67 @@ export async function initializeTwitchEventSub(): Promise<void> {
 
 
 		try {
-			const listenerProto = Object.getPrototypeOf(eventSubListener) || eventSubListener;
-			const candidateMethodNames = Object.getOwnPropertyNames(listenerProto).concat(Object.keys(eventSubListener as unknown as Record<string, unknown>));
-			const redemptionMethodName = candidateMethodNames.find((n) => /reward|redemption|customreward/i.test(n));
-			if (redemptionMethodName) {
-				const fn = (eventSubListener as unknown as Record<string, unknown>)[redemptionMethodName] as unknown;
-				if (typeof fn === 'function') {
-					// register handler
-					(fn as (...args: unknown[]) => unknown).call(eventSubListener, info.id as UserIdResolvable, async (redemptionEvent: unknown) => {
+			const redemptionListener = eventSubListener as unknown as TwitchEventSubListener;
+			const registerRedemption = redemptionListener.onChannelPointsCustomRewardRedemptionAdd;
+			if (typeof registerRedemption === 'function') {
+				await registerRedemption.call(eventSubListener, info.id as UserIdResolvable, async (redemptionEvent: TwitchEvent) => {
+					try {
+						const r = redemptionEvent as Record<string, unknown>;
+						// Accept the raw EventSub reward fields and the app's normalized fields.
+						const reward = (r['reward'] as Record<string, unknown> | undefined) || (r['customReward'] as Record<string, unknown> | undefined) || {};
+						const costRaw = reward && ((reward['cost'] as unknown) ?? (r['rewardCost'] ?? (reward['cost'] as unknown)));
+						const cost = typeof costRaw === 'number' ? costRaw : Number(costRaw ?? 0) || 0;
+						const userDisplayName = String(r['userDisplayName'] ?? (r['user'] as Record<string, unknown>)?.['displayName'] ?? r['userName'] ?? (r['user'] as Record<string, unknown>)?.['userName'] ?? 'Unknown');
+						const userId = String(r['userId'] ?? r['user_id'] ?? (r['user'] as Record<string, unknown>)?.['id'] ?? (r['user'] as Record<string, unknown>)?.['userId'] ?? (r['user'] as Record<string, unknown>)?.['user_id'] ?? '');
+						const userMessage = String(r['userInput'] ?? r['message'] ?? r['input'] ?? '');
+						const rewardTitle = String((reward['title'] as unknown) ?? (reward['rewardTitle'] as unknown) ?? (reward['name'] as unknown) ?? 'Channel Point Redemption');
+						const embed = new EmbedBuilder()
+							.setTitle('Twitch Event[Channel Points Redemption]')
+							.setAuthor({ name: userDisplayName })
+							.addFields([
+								{ name: 'Reward', value: rewardTitle, inline: true },
+								{ name: 'Cost', value: String(cost), inline: true },
+								{ name: 'Message', value: userMessage || 'None', inline: false },
+							])
+							.setTimestamp();
 						try {
-							// defensive casts
-							const r = redemptionEvent as Record<string, unknown>;
-							// Accept the raw EventSub reward fields and the app's normalized fields.
-							const reward = (r['reward'] as Record<string, unknown> | undefined) || (r['customReward'] as Record<string, unknown> | undefined) || {};
-							const costRaw = reward && ((reward['cost'] as unknown) ?? (r['rewardCost'] ?? (reward['cost'] as unknown)));
-							const cost = typeof costRaw === 'number' ? costRaw : Number(costRaw ?? 0) || 0;
-							const userDisplayName = String(r['userDisplayName'] ?? (r['user'] as Record<string, unknown>)?.['displayName'] ?? r['userName'] ?? (r['user'] as Record<string, unknown>)?.['userName'] ?? 'Unknown');
-							const userId = String(r['userId'] ?? (r['user'] as Record<string, unknown>)?.['id'] ?? (r['user'] as Record<string, unknown>)?.['userId'] ?? (r['user'] as Record<string, unknown>)?.['user_id'] ?? '');
-							const userMessage = String(r['userInput'] ?? r['message'] ?? r['input'] ?? '');
-							const rewardTitle = String((reward['title'] as unknown) ?? (reward['rewardTitle'] as unknown) ?? (reward['name'] as unknown) ?? 'Channel Point Redemption');
-							const embed = new EmbedBuilder()
-								.setTitle('Twitch Event[Channel Points Redemption]')
-								.setAuthor({ name: userDisplayName })
-								.addFields([
-									{ name: 'Reward', value: rewardTitle, inline: true },
-									{ name: 'Cost', value: String(cost), inline: true },
-									{ name: 'Message', value: userMessage || 'None', inline: false },
-								])
-								.setTimestamp();
-							// enqueue to the activity webhook
-							await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [embed] });
-							try { broadcast('eventsub:redemption', { broadcaster: info.name, user: userDisplayName, reward: rewardTitle, cost, message: userMessage }); } catch (e) { void e; }
-							// if this channel has channelPointsEnabled in DB, credit the user's wallet
+							broadcast('eventsub:redemption', { broadcaster: info.name, user: userDisplayName, reward: rewardTitle, cost, message: userMessage });
+						} catch (error) {
+							logger.warn('Failed to broadcast channel points redemption to the monitor', error);
+						}
+						if (rewardTitle.trim().toLowerCase() === CHECK_IN_REWARD_TITLE) {
+							const redemptionId = String(r['id'] ?? r['redemptionId'] ?? '');
+							if (!userId) throw new Error('Check In redemption did not include a Twitch user ID');
+							await grantChannelPointsWalletReward(
+								redemptionId,
+								userId,
+								userDisplayName,
+								rewardTitle,
+								CHECK_IN_CURRENCY_AMOUNT,
+							);
+						} else {
+							// Preserve the optional legacy behavior for non-Check-In rewards.
 							try {
 								const channelDoc = await ChannelModel.findOne({ user_id: info.id });
 								const cpEnabled = Boolean((channelDoc as unknown as { channelPointsEnabled?: unknown })?.channelPointsEnabled);
 								if (channelDoc && cpEnabled) {
-									// credit with cost if available, otherwise fallback to a small default (e.g., 100)
 									const creditAmount = cost > 0 ? cost : 100;
 									await creditWallet(userId || userDisplayName, creditAmount, userDisplayName, info.id);
 								}
 							} catch (e) {
 								logger.warn('Failed to process channelPoints wallet credit', e);
 							}
-						} catch (e) {
-							logger.error('Error in channel points redemption handler', e);
 						}
-					});
-					logger.info('Registered EventSub redemption handler (' + redemptionMethodName + ') for ' + info.name);
-				}
+						try {
+							await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [embed] });
+						} catch (error) {
+							logger.warn('Failed to enqueue channel points redemption webhook', error);
+						}
+					} catch (e) {
+						logger.error('Error in channel points redemption handler', e);
+					}
+				});
+				logger.info('Registered EventSub redemption handler for ' + info.name);
 			} else {
 				logger.debug('No EventSub redemption handler found on listener for ' + info.name);
 			}
@@ -1100,6 +1117,7 @@ export async function pauseEventSubsForAuthUser(authUserId: string): Promise<Eve
 	return { deleted: result.deleted, errors };
 }
 
+/** Re-enable a user's registrations on the current listener or rebuild it if needed. */
 export async function resumeEventSubsForAuthUser(authUserId: string): Promise<void> {
 	if (!authUserId.trim()) throw new Error('Twitch auth user ID is required to resume EventSub subscriptions');
 	if (eventSubListenerPromise) {

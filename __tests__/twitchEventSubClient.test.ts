@@ -29,6 +29,8 @@ class FakeWebSocket {
 
 describe('native Twitch EventSub client', () => {
 	const originalWebSocket = globalThis.WebSocket;
+	const environmentVariables = process.env as Record<string, string | undefined>;
+	const originalEnvironment = environmentVariables.ENVIRONMENT;
 
 	beforeEach(() => {
 		FakeWebSocket.instances = [];
@@ -40,10 +42,13 @@ describe('native Twitch EventSub client', () => {
 
 	afterEach(() => {
 		jest.useRealTimers();
+		if (originalEnvironment === undefined) delete environmentVariables.ENVIRONMENT;
+		else environmentVariables.ENVIRONMENT = originalEnvironment;
 		Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: originalWebSocket });
 	});
 
 	test('creates session-bound subscriptions and dispatches normalized notifications', async () => {
+		process.env.ENVIRONMENT = 'dev';
 		const api = {
 			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
 			createEventSubSubscription: jest.fn().mockResolvedValue({
@@ -113,6 +118,142 @@ describe('native Twitch EventSub client', () => {
 		});
 		await new Promise<void>(resolve => setImmediate(resolve));
 		expect(onCheer).toHaveBeenCalledWith(expect.objectContaining({ id: '42', displayName: 'Viewer' }), 100, 'cheer message');
+		listener.stop();
+	});
+
+	test('dispatches Twitch custom reward redemption notifications with the documented fields', async () => {
+		process.env.ENVIRONMENT = 'dev';
+		const api = {
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
+			createEventSubSubscription: jest.fn().mockResolvedValue({
+				id: 'redemption-subscription',
+				type: 'channel.channel_points_custom_reward_redemption.add',
+				version: '1',
+				status: 'enabled',
+				condition: { broadcaster_user_id: '31124455' },
+				transport: { method: 'websocket', session_id: 'redemption-session' },
+				cost: 1,
+			}),
+			users: { getUserById: jest.fn() },
+			streams: { getStreamByUserId: jest.fn() },
+		} as unknown as TwitchApiClient;
+		const listener = new TwitchEventSubClient(api);
+		const onRedemption = jest.fn();
+		await listener.onChannelPointsCustomRewardRedemptionAdd('31124455', onRedemption);
+		listener.start();
+		const socket = FakeWebSocket.instances[0];
+		socket.emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'session_welcome' },
+				payload: { session: { id: 'redemption-session', keepalive_timeout_seconds: 60 } },
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(api.createEventSubSubscription).toHaveBeenCalledWith({
+			type: 'channel.channel_points_custom_reward_redemption.add',
+			version: '1',
+			condition: { broadcaster_user_id: '31124455' },
+			sessionId: 'redemption-session',
+			authUserId: '31124455',
+		});
+		socket.emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'notification' },
+				payload: {
+					subscription: {
+						id: 'redemption-subscription',
+						type: 'channel.channel_points_custom_reward_redemption.add',
+						condition: { broadcaster_user_id: '31124455', reward_id: '' },
+					},
+					event: {
+						id: 'redemption-1',
+						broadcaster_user_id: '31124455',
+						user_id: 'viewer-1',
+						user_login: 'pixelpilot',
+						user_name: 'PixelPilot',
+						user_input: '',
+						redeemed_at: '2026-12-04T12:00:00Z',
+						reward: { id: 'reward-1', title: 'Check In', cost: 500 },
+					},
+				},
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(onRedemption).toHaveBeenCalledWith(expect.objectContaining({
+			id: 'redemption-1',
+			user_id: 'viewer-1',
+			userName: 'pixelpilot',
+			userDisplayName: 'PixelPilot',
+			reward: { id: 'reward-1', title: 'Check In', cost: 500 },
+		}));
+		expect(logger.info).not.toHaveBeenCalledWith(
+			'Received Twitch Channel Points redemption notification',
+			expect.anything(),
+		);
+		expect(logger.warn).not.toHaveBeenCalledWith(
+			'Twitch Channel Points redemption notification has no active local handler',
+			expect.anything(),
+		);
+		listener.stop();
+	});
+
+	test.each(['dev', 'debug'])('logs created subscriptions in %s mode', async environment => {
+		environmentVariables.ENVIRONMENT = environment;
+		const api = {
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
+			createEventSubSubscription: jest.fn().mockResolvedValue({
+				id: 'subscription-1',
+				type: 'channel.cheer',
+				version: '1',
+				status: 'enabled',
+				condition: { broadcaster_user_id: '31124455' },
+				transport: { method: 'websocket', session_id: 'session-1' },
+				cost: 1,
+			}),
+		} as unknown as TwitchApiClient;
+		const listener = new TwitchEventSubClient(api);
+		await listener.onChannelCheer('31124455', jest.fn());
+		listener.start();
+		FakeWebSocket.instances[0].emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'session_welcome' },
+				payload: { session: { id: 'session-1', keepalive_timeout_seconds: 60 } },
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(logger.info).toHaveBeenCalledWith('Created Twitch EventSub subscription', expect.any(Object));
+		listener.stop();
+	});
+
+	test.each(['prod', 'test'])('does not log created subscriptions in %s mode', async environment => {
+		environmentVariables.ENVIRONMENT = environment;
+		const api = {
+			listEventSubSubscriptions: jest.fn().mockResolvedValue({ data: [], totalCost: 0, total: 0 }),
+			createEventSubSubscription: jest.fn().mockResolvedValue({
+				id: 'subscription-1',
+				type: 'channel.cheer',
+				version: '1',
+				status: 'enabled',
+				condition: { broadcaster_user_id: '31124455' },
+				transport: { method: 'websocket', session_id: 'session-1' },
+				cost: 1,
+			}),
+		} as unknown as TwitchApiClient;
+		const listener = new TwitchEventSubClient(api);
+		await listener.onChannelCheer('31124455', jest.fn());
+		listener.start();
+		FakeWebSocket.instances[0].emit('message', {
+			data: JSON.stringify({
+				metadata: { message_type: 'session_welcome' },
+				payload: { session: { id: 'session-1', keepalive_timeout_seconds: 60 } },
+			}),
+		});
+		await new Promise<void>(resolve => setImmediate(resolve));
+
+		expect(logger.info).not.toHaveBeenCalledWith('Created Twitch EventSub subscription', expect.anything());
 		listener.stop();
 	});
 

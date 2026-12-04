@@ -16,6 +16,8 @@ describe('EventSub listener lifecycle and handlers', () => {
 	let getExistingChatClient: jest.Mock;
 	let initializeConstants: jest.Mock;
 	let sleep: jest.Mock;
+	let grantCheckInWallet: jest.Mock;
+	let channelModel: { findOne: jest.Mock };
 	const environment = process.env as Record<string, string | undefined>;
 
 	function deferred<T>() {
@@ -59,6 +61,8 @@ describe('EventSub listener lifecycle and handlers', () => {
 		lurkingUsers = new Set(['viewer']);
 		initializeConstants = jest.fn().mockResolvedValue(undefined);
 		sleep = jest.fn().mockResolvedValue(undefined);
+		grantCheckInWallet = jest.fn().mockResolvedValue(true);
+		channelModel = { findOne: jest.fn() };
 
 		class MockEventSubWsListener {
 			start = jest.fn();
@@ -110,8 +114,9 @@ describe('EventSub listener lifecycle and handlers', () => {
 		jest.doMock('../src/database/models/LurkModel', () => ({
 			LurkMessageModel: { deleteMany: jest.fn().mockResolvedValue(undefined) },
 		}));
-		jest.doMock('../src/database/models/channel', () => ({ __esModule: true, default: { findOne: jest.fn() } }));
+		jest.doMock('../src/database/models/channel', () => ({ __esModule: true, default: channelModel }));
 		jest.doMock('../src/services/balanceAdapter', () => ({ creditWallet: jest.fn().mockResolvedValue(undefined) }));
+		jest.doMock('../src/services/economyService', () => ({ grantChannelPointsWalletReward: grantCheckInWallet }));
 		jest.doMock('../src/database/models/followMessages', () => ({ __esModule: true, default: { findOne: jest.fn() } }));
 		return import('../src/EventSubEvents');
 	};
@@ -692,5 +697,82 @@ describe('EventSub listener lifecycle and handlers', () => {
 		expect(logger.warn).toHaveBeenCalledWith(
 			'No default follow messages found; using built-in follow messages.',
 		);
+	});
+
+	test('grants the fixed wallet amount for Check In without applying the legacy cost-based award', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		enqueueWebhook.mockRejectedValueOnce(new Error('Discord unavailable'));
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-1',
+			user_id: 'viewer-1',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Check In', cost: 500 },
+			user_input: '',
+		});
+
+		expect(grantCheckInWallet).toHaveBeenCalledWith(
+			'redemption-1',
+			'viewer-1',
+			'PixelPilot',
+			'Check In',
+			150,
+		);
+		expect(require('../src/services/balanceAdapter').creditWallet).not.toHaveBeenCalled();
+		expect(channelModel.findOne).not.toHaveBeenCalled();
+		expect(logger.warn).toHaveBeenCalledWith(
+			'Failed to enqueue channel points redemption webhook',
+			expect.any(Error),
+		);
+		expect(broadcast).toHaveBeenCalledWith('eventsub:redemption', {
+			broadcaster: 'canadiendragon',
+			user: 'PixelPilot',
+			reward: 'Check In',
+			cost: 500,
+			message: '',
+		});
+		expect(logger.info).not.toHaveBeenCalledWith('Channel Points Check In reward granted', expect.anything());
+	});
+
+	test('broadcasts a redemption to the monitor even when its wallet payout fails', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		grantCheckInWallet.mockRejectedValueOnce(new Error('SQLite unavailable'));
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-failed-payout',
+			user_id: 'viewer-1',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Check In', cost: 500 },
+			user_input: '',
+		});
+
+		expect(broadcast).toHaveBeenCalledWith('eventsub:redemption', {
+			broadcaster: 'canadiendragon',
+			user: 'PixelPilot',
+			reward: 'Check In',
+			cost: 500,
+			message: '',
+		});
+		expect(logger.error).toHaveBeenCalledWith('Error in channel points redemption handler', expect.any(Error));
+	});
+
+	test('keeps the existing optional cost-based wallet credit for other rewards', async () => {
+		const { initializeTwitchEventSub } = await loadModule();
+		channelModel.findOne.mockResolvedValue({ channelPointsEnabled: true });
+		await initializeTwitchEventSub();
+
+		await handlers.onChannelPointsCustomRewardRedemptionAdd({
+			id: 'redemption-2',
+			user_id: 'viewer-2',
+			userDisplayName: 'PixelPilot',
+			reward: { title: 'Hydrate', cost: 250 },
+			user_input: '',
+		});
+
+		expect(require('../src/services/balanceAdapter').creditWallet)
+			.toHaveBeenCalledWith('viewer-2', 250, 'PixelPilot', '31124455');
+		expect(grantCheckInWallet).not.toHaveBeenCalled();
 	});
 });
