@@ -221,10 +221,11 @@ export class TwitchChatClient {
 	}
 
 	private flushQueue(): void {
-		if (this.sendTimer || !this.isConnected || this.queue.length === 0) return;
+		const socket = this.socket;
+		if (this.sendTimer || !this.connected || !socket || socket.destroyed || this.queue.length === 0) return;
 		const next = this.queue.shift();
 		if (!next) return;
-		this.socket!.write(`${next.line}\r\n`, error => {
+		socket.write(`${next.line}\r\n`, error => {
 			if (error) {
 				next.reject(error);
 				return;
