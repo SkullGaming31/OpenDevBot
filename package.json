@@ -1,6 +1,6 @@
 {
   "name": "opendevbot",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "A personal Twitch chatbot with first-party Twitch integration and Discord webhooks",
   "main": "dist-electron/electron/main.js",
   "author": "SkullGaming31",
