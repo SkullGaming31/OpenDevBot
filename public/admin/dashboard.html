@@ -763,6 +763,15 @@
         const channels = ref(['skullgaming31', 'opendevbot']);
         const joinInput = ref('');
 
+        // Twitch chat quick buttons
+        const quickButtons = ref([]);
+        const quickButtonName = ref('');
+        const quickButtonMessage = ref('');
+        const editingQuickButtonId = ref('');
+        const quickButtonTarget = ref('');
+        const quickButtonsLoading = ref(false);
+        const quickButtonSaving = ref(false);
+
         const status = ref('pending');
         const queueTestSubmitting = ref(false);
         const items = ref([
@@ -999,6 +1008,106 @@
           } catch (error) {
             console.error('Failed to leave chat channel', error);
             showToast(error instanceof Error ? `Failed to leave #${name}: ${error.message}` : `Failed to leave #${name}`);
+          }
+        }
+
+
+        async function loadQuickButtons() {
+          quickButtonsLoading.value = true;
+          if (!hasBridge) {
+            quickButtons.value = [];
+            quickButtonTarget.value = '';
+            quickButtonsLoading.value = false;
+            return;
+          }
+          try {
+            const res = await window.adminApi.fetch('/api/v1/admin/quick-buttons');
+            if (res?.error) throw new Error(res.error);
+            quickButtons.value = Array.isArray(res.buttons) ? res.buttons : [];
+            quickButtonTarget.value = res.channel || '';
+          } catch (e) {
+            console.error('Failed to load quick buttons', e);
+            showToast(e instanceof Error ? e.message : 'Failed to load Quick Buttons');
+          } finally {
+            quickButtonsLoading.value = false;
+          }
+        }
+
+        async function persistQuickButtons(buttons) {
+          if (!hasBridge) {
+            quickButtons.value = buttons;
+            showToast('Preview only — changes are not saved');
+            return true;
+          }
+          quickButtonSaving.value = true;
+          try {
+            const res = await window.adminApi.fetch('/api/v1/admin/quick-buttons', {
+              method: 'PUT',
+              body: JSON.stringify({ buttons })
+            });
+            if (res?.error) throw new Error(res.error);
+            if (res?.ok !== true) throw new Error('Quick Buttons could not be saved');
+            quickButtons.value = res.buttons || buttons;
+            return true;
+          } catch (e) {
+            console.error('Failed to save quick buttons', e);
+            showToast(e instanceof Error ? e.message : 'Failed to save Quick Buttons');
+            return false;
+          } finally {
+            quickButtonSaving.value = false;
+          }
+        }
+
+        async function saveQuickButton() {
+          const name = quickButtonName.value.trim();
+          const message = quickButtonMessage.value.trim();
+          const hasLineBreak = message.split('').some(char => [10, 13, 0].includes(char.charCodeAt(0)));
+          if (!name || name.length > 40 || !message || message.length > 500 || hasLineBreak) {
+            showToast('Enter a name (max 40) and a one-line message (max 500)');
+            return;
+          }
+          const id = editingQuickButtonId.value || (window.crypto?.randomUUID?.() || `quick-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+          const next = [...quickButtons.value];
+          const existingIndex = next.findIndex(item => item.id === id);
+          const button = { id, name, message };
+          if (existingIndex >= 0) next.splice(existingIndex, 1, button);
+          else next.push(button);
+          if (await persistQuickButtons(next)) {
+            quickButtonName.value = '';
+            quickButtonMessage.value = '';
+            editingQuickButtonId.value = '';
+            if (hasBridge) showToast(existingIndex >= 0 ? 'Quick Button updated' : 'Quick Button created');
+          }
+        }
+
+        function editQuickButton(button) {
+          editingQuickButtonId.value = button.id;
+          quickButtonName.value = button.name;
+          quickButtonMessage.value = button.message;
+        }
+
+        function cancelQuickButtonEdit() {
+          editingQuickButtonId.value = '';
+          quickButtonName.value = '';
+          quickButtonMessage.value = '';
+        }
+
+        async function deleteQuickButton(button) {
+          if (!await showConfirmModal(`Delete the "${button.name}" Quick Button?`)) return;
+          const next = quickButtons.value.filter(item => item.id !== button.id);
+          if (await persistQuickButtons(next) && hasBridge) showToast('Quick Button deleted');
+        }
+
+        async function sendQuickButton(button) {
+          if (!hasBridge) { showToast('Sending messages requires the Electron shell'); return; }
+          try {
+            const res = await window.adminApi.fetch(`/api/v1/admin/quick-buttons/${encodeURIComponent(button.id)}/send`, { method: 'POST' });
+            if (res?.error) throw new Error(res.error);
+            if (res?.ok !== true) throw new Error('Twitch did not confirm the message');
+            showToast(`Sent "${button.name}" to #${res.channel}`);
+          } catch (e) {
+            console.error('Failed to send Quick Button message', e);
+            showToast(e instanceof Error ? e.message : 'Failed to send Twitch chat message');
           }
         }
 
@@ -1603,7 +1712,7 @@
 
           // Load the token before requesting the settings API.
           loadAdminToken().then(async () => {
-            await Promise.all([loadMonitorSettings(), loadSignupAccounts()]);
+            await Promise.all([loadMonitorSettings(), loadSignupAccounts(), loadQuickButtons()]);
           }).catch(e => console.error('Failed to initialize dashboard settings', e));
         });
 
@@ -1624,6 +1733,9 @@
           // Economy
           economyAccounts, economyTotal, economyPage, economyLimit, economyPageCount, economyError, economyLoading, loadEconomy,
           editAccount, deleteAccount, // expose edit/delete handlers to template
+          // Quick Buttons
+          quickButtons, quickButtonName, quickButtonMessage, editingQuickButtonId, quickButtonTarget, quickButtonsLoading, quickButtonSaving,
+          loadQuickButtons, saveQuickButton, editQuickButton, cancelQuickButtonEdit, deleteQuickButton, sendQuickButton,
           // modal helpers/state
           modalVisible, modalMessage, showModal, hideModal, showConfirmModal,
           // Admin token controls
@@ -1644,6 +1756,7 @@
       <div class="main-nav">
         <button class="nav-item" :class="{ active: activeView === 'dashboard' }" @click="activeView='dashboard'">Dashboard</button>
         <button class="nav-item" :class="{ active: activeView === 'live' }" @click="activeView='live'">Live</button>
+        <button class="nav-item" :class="{ active: activeView === 'quick-buttons' }" @click="(activeView='quick-buttons', loadQuickButtons())">Quick Buttons</button>
         <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy(), loadEconomyCurrency())">Economy</button>
         <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="(activeView='settings', loadMonitorSettings())">Settings</button>
         <button class="nav-item" :class="{ active: activeView === 'docs' }" @click="activeView='docs'">Docs</button>
@@ -1900,6 +2013,66 @@
             </div>
           </section>
         </div>
+      </div>
+    </main>
+
+
+    <!-- Quick Buttons view -->
+    <main v-if="activeView === 'quick-buttons'">
+      <div style="width:100%;max-width:1180px;margin:0 auto;padding:26px 32px 40px;">
+        <section class="panel" style="margin-bottom:18px">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">Twitch · Chat tools</div>
+              <h2>Quick Buttons</h2>
+            </div>
+            <button class="btn btn-ghost" @click="loadQuickButtons" :disabled="quickButtonsLoading">Refresh</button>
+          </div>
+          <div class="panel-body">
+            <p style="margin:0 0 14px;color:var(--text-dim);font-size:13px">
+              Create shortcuts for messages you regularly send to chat.
+              <span v-if="quickButtonTarget"> Messages will be sent to <b>#{{ quickButtonTarget }}</b>.</span>
+            </p>
+            <form @submit.prevent="saveQuickButton" style="display:grid;grid-template-columns:minmax(160px, 0.7fr) minmax(260px, 1.6fr) auto;gap:10px;align-items:end">
+              <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-dim)">
+                Button name
+                <input v-model="quickButtonName" maxlength="40" required placeholder="e.g. Discord" style="width:100%;background:var(--panel-raised);border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px;font:13px var(--sans)" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-dim)">
+                Twitch chat message
+                <input v-model="quickButtonMessage" maxlength="500" required placeholder="Join my Discord: https://discord.gg/..." style="width:100%;background:var(--panel-raised);border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px;font:13px var(--sans)" />
+              </label>
+              <div style="display:flex;gap:8px">
+                <button class="btn btn-primary" type="submit" :disabled="quickButtonSaving">{{ editingQuickButtonId ? 'Update' : 'Add Button' }}</button>
+                <button v-if="editingQuickButtonId" class="btn btn-ghost" type="button" @click="cancelQuickButtonEdit">Cancel</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">{{ quickButtons.length }} configured</div>
+              <h2>Saved messages</h2>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div v-if="quickButtonsLoading" class="empty">Loading Quick Buttons…</div>
+            <div v-else-if="!quickButtons.length" class="empty">No Quick Buttons yet. Add one above to get started.</div>
+            <div v-else style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+              <article v-for="button in quickButtons" :key="button.id" style="background:var(--panel-raised);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0">
+                <div style="font-weight:800;margin-bottom:8px">{{ button.name }}</div>
+                <div style="color:var(--text-dim);font-size:12px;line-height:1.5;overflow-wrap:anywhere;min-height:36px;margin-bottom:14px">{{ button.message }}</div>
+                <div style="display:flex;gap:7px;flex-wrap:wrap">
+                  <button class="btn btn-primary" @click="sendQuickButton(button)">Send to Chat</button>
+                  <button class="btn btn-ghost" @click="editQuickButton(button)">Edit</button>
+                  <button class="btn btn-danger" @click="deleteQuickButton(button)">Delete</button>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
 
