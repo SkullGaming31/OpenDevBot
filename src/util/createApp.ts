@@ -573,6 +573,80 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		}
 	});
 
+
+	// Admin: manage configurable Twitch chat quick buttons.
+	app.get('/api/v1/admin/quick-buttons', requireAdmin, async (_req, res) => {
+		try {
+			const DashboardSettings = (await import('../database/models/dashboardSettings')).default;
+			const settings = await DashboardSettings.findById('quick-buttons').lean();
+			const { broadcasterInfo } = await import('./constants');
+			return res.json({
+				buttons: settings?.quickButtons ?? [],
+				channel: broadcasterInfo[0]?.name?.trim() || null,
+			});
+		} catch (e) {
+			logger.error('Failed to load quick buttons', e as Error);
+			return res.status(500).json({ error: 'failed to load quick buttons' });
+		}
+	});
+
+	app.put('/api/v1/admin/quick-buttons', requireAdmin, async (req, res) => {
+		try {
+			const rawButtons = req.body?.buttons;
+			if (!Array.isArray(rawButtons) || rawButtons.length > 50) {
+				return res.status(400).json({ error: 'buttons must be an array containing no more than 50 items' });
+			}
+
+			const ids = new Set<string>();
+			const buttons: Array<{ id: string; name: string; message: string }> = [];
+			for (const item of rawButtons) {
+				const id = typeof item?.id === 'string' ? item.id.trim() : '';
+				const name = typeof item?.name === 'string' ? item.name.trim() : '';
+				const message = typeof item?.message === 'string' ? item.message.trim() : '';
+				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || ids.has(id)) {
+					return res.status(400).json({ error: 'each button must have a unique valid ID' });
+				}
+				if (!name || name.length > 40 || !message || message.length > 500 || /[\r\n\0]/.test(message)) {
+					return res.status(400).json({ error: 'button names must be 1–40 characters and messages 1–500 characters on one line' });
+				}
+				ids.add(id);
+				buttons.push({ id, name, message });
+			}
+
+			const DashboardSettings = (await import('../database/models/dashboardSettings')).default;
+			const document = new DashboardSettings({ _id: 'quick-buttons', quickButtons: buttons });
+			await document.save();
+			return res.json({ ok: true, buttons });
+		} catch (e) {
+			logger.error('Failed to save quick buttons', e as Error);
+			return res.status(500).json({ error: 'failed to save quick buttons' });
+		}
+	});
+
+	app.post('/api/v1/admin/quick-buttons/:buttonId/send', requireAdmin, async (req, res) => {
+		if (!isIntegrationEnabled('ENABLE_CHAT')) return res.status(409).json({ error: 'chat is disabled' });
+		try {
+			const buttonId = String(req.params.buttonId || '');
+			const DashboardSettings = (await import('../database/models/dashboardSettings')).default;
+			const settings = await DashboardSettings.findById('quick-buttons').lean();
+			const button = settings?.quickButtons?.find(item => item.id === buttonId);
+			if (!button) return res.status(404).json({ error: 'quick button not found' });
+
+			const { broadcasterInfo } = await import('./constants');
+			const channel = broadcasterInfo[0]?.name?.trim().replace(/^#/, '').toLowerCase();
+			if (!channel) return res.status(409).json({ error: 'No streamer channel is configured' });
+
+			const { getChatClient } = await import('../chat');
+			const client = await getChatClient();
+			if (!client.isConnected) return res.status(409).json({ error: 'Twitch chat is not connected' });
+			await client.say(channel, button.message, {}, { limitReachedBehavior: 'enqueue' });
+			return res.json({ ok: true, channel, buttonName: button.name });
+		} catch (e) {
+			logger.error('Failed to send quick button message', e as Error);
+			return res.status(500).json({ error: 'failed to send Twitch chat message' });
+		}
+	});
+
 	app.get('/api/v1/admin/settings/economy', requireAdmin, async (_req, res) => {
 		try {
 			const { getEconomyCurrencyName } = await import('../services/economyCurrency');
