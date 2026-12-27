@@ -409,8 +409,79 @@
       align-items: start;
     }
 
-    main.live-main {
+    main.live-main,
+    main.quick-buttons-main {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    main.quick-buttons-main {
+      padding: 16px 12px 32px;
+      max-width: none;
+      min-width: 0;
+    }
+
+    .quick-buttons-content {
+      width: 100%;
+      max-width: 1180px;
+      min-width: 0;
+      margin: 0 auto;
+    }
+
+    .quick-button-form {
+      display: grid;
+      grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.6fr) auto;
+      gap: 10px;
+      align-items: end;
+    }
+
+    .quick-button-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+      gap: 16px;
+    }
+
+    .quick-button-card {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 190px;
+      padding: 22px;
+      background: var(--panel-raised);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+
+    .quick-button-card .quick-button-message {
+      flex: 1;
+      min-height: 56px;
+      margin-bottom: 16px;
+      color: var(--text-dim);
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 600px) {
+      main.quick-buttons-main {
+        padding: 12px 8px 28px;
+      }
+
+      .quick-button-form {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .quick-button-form > div {
+        flex-wrap: wrap;
+      }
+
+      .quick-button-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .quick-button-card {
+        min-height: 210px;
+        padding: 20px;
+      }
     }
 
     @media (max-width: 880px) {
@@ -2018,8 +2089,8 @@
 
 
     <!-- Quick Buttons view -->
-    <main v-if="activeView === 'quick-buttons'">
-      <div style="width:100%;max-width:1180px;margin:0 auto;padding:26px 32px 40px;">
+    <main v-if="activeView === 'quick-buttons'" class="quick-buttons-main">
+      <div class="quick-buttons-content">
         <section class="panel" style="margin-bottom:18px">
           <div class="panel-head">
             <div>
@@ -2033,7 +2104,7 @@
               Create shortcuts for messages you regularly send to chat.
               <span v-if="quickButtonTarget"> Messages will be sent to <b>#{{ quickButtonTarget }}</b>.</span>
             </p>
-            <form @submit.prevent="saveQuickButton" style="display:grid;grid-template-columns:minmax(160px, 0.7fr) minmax(260px, 1.6fr) auto;gap:10px;align-items:end">
+            <form class="quick-button-form" @submit.prevent="saveQuickButton">
               <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-dim)">
                 Button name
                 <input v-model="quickButtonName" maxlength="40" required placeholder="e.g. Discord" style="width:100%;background:var(--panel-raised);border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px;font:13px var(--sans)" />
@@ -2060,10 +2131,10 @@
           <div class="panel-body">
             <div v-if="quickButtonsLoading" class="empty">Loading Quick Buttons…</div>
             <div v-else-if="!quickButtons.length" class="empty">No Quick Buttons yet. Add one above to get started.</div>
-            <div v-else style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
-              <article v-for="button in quickButtons" :key="button.id" style="background:var(--panel-raised);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0">
-                <div style="font-weight:800;margin-bottom:8px">{{ button.name }}</div>
-                <div style="color:var(--text-dim);font-size:12px;line-height:1.5;overflow-wrap:anywhere;min-height:36px;margin-bottom:14px">{{ button.message }}</div>
+            <div v-else class="quick-button-grid">
+              <article v-for="button in quickButtons" :key="button.id" class="quick-button-card">
+                <div style="font-weight:800;margin-bottom:10px">{{ button.name }}</div>
+                <div class="quick-button-message">{{ button.message }}</div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
                   <button class="btn btn-primary" @click="sendQuickButton(button)">Send to Chat</button>
                   <button class="btn btn-ghost" @click="editQuickButton(button)">Edit</button>
