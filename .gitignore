@@ -28,3 +28,5 @@ QA-REPORT.md
 !/scripts/check-release-contents.js
 !/scripts/check-offline-render.js
 !/scripts/smoke-windows-release.ps1
+
+timerMessages.txt

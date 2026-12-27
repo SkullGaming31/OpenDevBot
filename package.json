@@ -34,15 +34,20 @@
     "npmRebuild": false,
     "win": {
       "target": "nsis",
-      "signAndEditExecutable": false,
-      "artifactName": "OpenDevBot-${version}-${arch}-Setup.${ext}"
+      "signAndEditExecutable": true,
+      "artifactName": "OpenDevBot-${version}-${arch}-Setup.${ext}",
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": false,
-      "createStartMenuShortcut": false
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OpenDevBot",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   },
   "dependencies": {
