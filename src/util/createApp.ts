@@ -297,6 +297,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			const validIds = ids.filter(i => typeof i === 'string' && i.trim().length > 0);
 			if (validIds.length === 0) return res.status(400).json({ error: 'no valid ids provided' });
 			const result = await WebhookQueueModel.updateMany({ _id: { $in: validIds } }, { $set: { status: 'pending', updatedAt: new Date() }, $unset: { lastError: '' } });
+			if (result.matchedCount) await (await import('../Discord/webhookQueue')).initializeWebhookQueue();
 			return res.json({ ok: true, matched: result.matchedCount, modified: result.modifiedCount });
 		} catch (e) {
 			logger.error('Failed to requeue webhook items', e as Error);

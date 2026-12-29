@@ -76,12 +76,16 @@ describe('heist command', () => {
 		expect(heist).toBeDefined();
 	});
 
-	test('bank heist withdraws donors and reports masked donors', async () => {
-		// Module initialization test: ensure importing the module registers the chat onMessage handler
+	test('registers one join listener per chat client across restarts', async () => {
 		const chat = await import('../src/chat');
-		const chatClient = await (chat as any).getChatClient();
-		// require the module which contains an IIFE that registers onMessage
-		await import('../src/Commands/Fun/heist');
-		expect(chatClient.onMessage).toHaveBeenCalled();
+		const client = await chat.getChatClient();
+		const { registerChatHandlers } = await import('../src/Commands/Fun/heist');
+		expect(client.onMessage).not.toHaveBeenCalled();
+		registerChatHandlers(client);
+		registerChatHandlers(client);
+		expect(client.onMessage).toHaveBeenCalledTimes(1);
+		const replacement = { ...client, onMessage: jest.fn() };
+		registerChatHandlers(replacement as typeof client);
+		expect(replacement.onMessage).toHaveBeenCalledTimes(1);
 	});
 });

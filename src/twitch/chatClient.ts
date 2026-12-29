@@ -60,6 +60,7 @@ export class TwitchChatClient {
 	private readonly channels = new Set<string>();
 	private readonly queue: QueuedLine[] = [];
 	private readonly messageHandlers: MessageHandler[] = [];
+	private readonly disconnectHandlers: Array<() => void> = [];
 	private readonly joinHandlers: ChannelHandler[] = [];
 	private readonly partHandlers: ChannelHandler[] = [];
 	private readonly authFailureHandlers: Array<(message: string, retryCount: number) => void> = [];
@@ -73,6 +74,7 @@ export class TwitchChatClient {
 	}
 
 	onMessage(handler: MessageHandler): void { this.messageHandlers.push(handler); }
+	onDisconnect(handler: () => void): void { this.disconnectHandlers.push(handler); }
 	onJoin(handler: ChannelHandler): void { this.joinHandlers.push(handler); }
 	onPart(handler: ChannelHandler): void { this.partHandlers.push(handler); }
 	onAuthenticationFailure(handler: (message: string, retryCount: number) => void): void { this.authFailureHandlers.push(handler); }
@@ -124,6 +126,7 @@ export class TwitchChatClient {
 		this.inFlight?.reject(error);
 		this.inFlight = null;
 		for (const line of this.queue.splice(0)) line.reject(error);
+		for (const handler of this.disconnectHandlers) void this.invoke(handler);
 	}
 
 	private async authenticate(socket: TLSSocket): Promise<void> {

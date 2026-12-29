@@ -135,6 +135,8 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 	private sessionId: string | null = null;
 	private started = false;
 	private keepaliveTimeoutSeconds = 10;
+	private welcomeTimer?: NodeJS.Timeout;
+	private retries = 0;
 	private keepaliveTimer: NodeJS.Timeout | null = null;
 	private reconnectTimer: NodeJS.Timeout | null = null;
 	// Keep delivery IDs across socket migrations, bounded per authenticated user.
@@ -247,8 +249,15 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 		}
 		if (reconnecting) this.previousSocket = this.socket;
 		this.socket = socket;
+		this.clearTimers();
+		this.welcomeTimer = setTimeout(() => {
+			if (socket !== this.socket || !this.started) return;
+			this.notifyDisconnect(new Error('Twitch EventSub welcome timeout'));
+			this.scheduleReconnect();
+		}, 15000);
 		socket.addEventListener('message', event => {
-			if (socket === this.socket) this.resetKeepalive(socket);
+			if (socket !== this.socket && socket !== this.previousSocket) return;
+			if (socket === this.socket && !this.welcomeTimer) this.resetKeepalive(socket);
 			void this.handleMessage(String(event.data), socket);
 		});
 		socket.addEventListener('error', () => {
@@ -286,6 +295,9 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 		if (kind === 'session_welcome') {
 			const session = message.payload?.session;
 			if (!session?.id || socket !== this.socket) return;
+			clearTimeout(this.welcomeTimer);
+			this.welcomeTimer = undefined;
+			this.retries = 0;
 			this.sessionId = session.id;
 			const keepaliveTimeoutSeconds = Number(session.keepalive_timeout_seconds ?? this.keepaliveTimeoutSeconds);
 			if (Number.isFinite(keepaliveTimeoutSeconds) && keepaliveTimeoutSeconds > 0) {
@@ -429,6 +441,8 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 	}
 
 	private clearTimers(): void {
+		clearTimeout(this.welcomeTimer);
+		this.welcomeTimer = undefined;
 		this.clearKeepalive();
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = null;
@@ -436,11 +450,15 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 
 	private scheduleReconnect(): void {
 		if (!this.started || this.reconnectTimer) return;
-		this.clearKeepalive();
+		this.clearTimers();
+		const sockets = [this.socket, this.previousSocket];
+		this.socket = this.previousSocket = null;
+		this.sessionId = null;
+		for (const socket of sockets) socket?.close();
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = null;
 			this.open(EVENTSUB_URL, false);
-		}, 1500);
+		}, Math.min(30000, 1500 * 2 ** this.retries++));
 	}
 
 	private notifyDisconnect(error?: Error): void {

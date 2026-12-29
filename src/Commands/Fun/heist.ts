@@ -1,10 +1,8 @@
 import type { TwitchChatClient as ChatClient, ChatMessage } from '../../twitch/types';
 import { randomInt } from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import zoneConfig from '../../data/zones.json';
 import { getChatClient } from '../../chat';
-import balanceAdapter from '../../services/balanceAdapter';
-import * as economyService from '../../services/economyService';
+import { resolveAccountId } from '../../services/accountIdentity';
 import BankAccount from '../../database/models/bankAccount';
 import TransactionLog from '../../database/models/transactionLog';
 import { withSqliteTransaction } from '../../database/sqliteConnection';
@@ -125,10 +123,34 @@ interface Zone {
 	difficulty: string;
 }
 
-// Store an array to keep track of participants
-let participants: string[] = [];
-let isHeistInProgress: boolean = false;
-let betAmount: number = 0;
+interface Game {
+	readonly stake: number;
+	readonly members: Map<string, string>;
+	accepting: boolean;
+}
+const games = new Map<string, Game>();
+const registered = new WeakSet<ChatClient>();
+
+function enter(game: Game, user: string, msg: ChatMessage) {
+	const id = resolveAccountId(msg.userInfo.userName, msg.userInfo.userId);
+	if ([...game.members.values()].includes(id) || game.members.has(user)) return;
+	const paid = BankAccount.findOneAndUpdate(
+		{ userId: id, 'balance.wallet': { $gte: game.stake } },
+		{ $inc: { 'balance.wallet': -game.stake } }
+	).execSync();
+	if (!paid) return false;
+	game.members.set(user, id);
+	return true;
+}
+
+function pay(userId: string, amount: number, bank = false) {
+	if (!amount) return;
+	const paid = BankAccount.findOneAndUpdate({ userId }, {
+		$inc: { [bank ? 'balance.bank' : 'balance.wallet']: amount }
+	}).execSync();
+	if (!paid) throw new Error('Missing heist account');
+	if (bank) TransactionLog.createSync({ type: 'deposit', to: userId, amount, meta: { reason: 'heist' } });
+}
 
 const bankCooldowns = new Map<string, number>();
 const BANK_COOLDOWN_MS = 20 * 60 * 1000; // 20 minutes
@@ -161,9 +183,8 @@ const heist: Command = {
 		void text;
 		const chatClient = await getChatClient();
 		// Extract the amount from the command arguments
-		const amount = parseInt(args[0]);
-		betAmount = amount;
-		const channelId = msg.channelId;
+		const amount = Number(args[0]);
+		const channelId = msg.channelId || channel;
 
 		// Function to load injury data from SQLite
 		async function loadInjuryDataFromSqlite(): Promise<InjuryData> {
@@ -220,25 +241,16 @@ const heist: Command = {
 
 
 		// Perform validation and checks
-		if (isNaN(betAmount)) { return chatClient.say(channel, 'Please provide a valid amount for the heist.'); }
+		if (!Number.isSafeInteger(amount)) { return chatClient.say(channel, 'Please provide a valid amount for the heist.'); }
 
 		// Check if the amount is within the allowed range
-		// if (betAmount < 100 || betAmount > 5000) { return chatClient.say(channel, 'The heist minimum/maximum should be between 100 and 5000.'); }
-
-		const zonesFilePath = path.resolve(process.cwd(), 'src', 'data', 'zones.json');
-		if (!fs.existsSync(zonesFilePath)) {
-			logger.error('zones.json not found in data folder', { path: zonesFilePath });
-			return chatClient.say(channel, 'Configuration error: zones.json not found in data/.');
-		}
-
-		const zonesJSON = fs.readFileSync(zonesFilePath, 'utf-8');
-		const zones: Record<string, Zone> = JSON.parse(zonesJSON);
+		const zones: Record<string, Zone> = zoneConfig;
 
 		const zoneNames = Object.values(zones).map(zone => zone.name).join(', ');
 		if (args.length < 2) return chatClient.say(channel, `You must choose a zone to start the heist: ${zoneNames}`);
 
 		// Check if there is a heist already in progress
-		if (isHeistInProgress) { return chatClient.say(channel, 'A heist is already in progress. Please wait for the current heist to finish.'); }
+		if (games.has(channelId)) { return chatClient.say(channel, 'A heist is already in progress. Please wait for the current heist to finish.'); }
 
 		// Create a new object with lowercase keys
 		const zonesLowercase: Record<string, Zone> = {};
@@ -249,7 +261,7 @@ const heist: Command = {
 
 		const zoneName = args.slice(1).join(' ').trim().toLowerCase();
 		// Check if the lowercase zoneName exists in the zonesLowercase object
-		if (!(zoneName in zonesLowercase)) {
+		if (!(Object.prototype.hasOwnProperty.call(zonesLowercase, zoneName))) {
 			logger.error('Specified zone does not exist', { zoneName });
 			await chatClient.say(channel, `The specified zone "${zoneName}" does not exist. Available zones are: ${Object.values(zones).map(zone => zone.name).join(', ')}`);
 			return; // or handle the error appropriately
@@ -283,280 +295,184 @@ const heist: Command = {
 		}
 		const limits = BET_LIMITS[zoneDifficulty];
 
-		if (betAmount < limits.min || betAmount > limits.max) {
+		if (amount < limits.min || amount > limits.max) {
 			return chatClient.say(channel, `${zoneDifficulty.toUpperCase()} heists require a bet between ${limits.min} and ${limits.max}.`);
 		}
 
 		// Mark heist as in-progress only after validation passed to avoid blocking future attempts on validation failure
-		isHeistInProgress = true;
-
-		// Add user to the participant list
-		participants.push(user);
-
-		// Add the user who started the heist to the participantData object
-		if (!participantData[user]) {
-			participantData[user] = { injuries: [] };
-		}
-
-		// logger.debug('Participant Data:', participantData);
-		if (participantData[user]) {
-			// logger.debug('Participant Data for User:', participantData[user]);
-			logger.debug('Injuries:', participantData[user]?.injuries);
-		} else {
-			// logger.debug('Participant Data for User:', participantData[user]);
-		}
-
-		// Debit the initiating user's wallet for the bet amount (legacy wallet). If insufficient, abort.
-		const initiatorId = msg.userInfo.userId ?? msg.userInfo.userName;
-		const debited = await balanceAdapter.debitWallet(initiatorId, betAmount, msg.userInfo.userName, channelId);
-		if (!debited) return chatClient.say(channel, 'Insufficient balance for the heist.');
-
-		// Send a heist start message with instructions to join
-		await chatClient.say(channel, `A heist has been started by ${user}! Type !join to participate, you have 60 seconds to join!`);
-		await sleep(1000);
-		// Send a join confirmation message
-		await chatClient.say(channel, `${user} has joined the heist!`);
+		registerChatHandlers(chatClient);
+		const game: Game = { stake: amount, members: new Map(), accepting: true };
+		if (!enter(game, user, msg)) return chatClient.say(channel, 'Insufficient balance for the heist.');
+		games.set(channelId, game);
+		participantData[user] ??= { injuries: [] };
+		let settled = false;
+		try {
+			// Send a heist start message with instructions to join
+			await chatClient.say(channel, `A heist has been started by ${user}! Type !join to participate, you have 60 seconds to join!`);
+			await sleep(1000);
+			// Send a join confirmation message
+			await chatClient.say(channel, `${user} has joined the heist!`);
 
 
-		// Wait for the heist to start (e.g., 60 seconds)
-		let delay = 0;
-		if (process.env.ENVIRONMENT !== 'dev' && process.env.ENVIRONMENT !== 'debug') {
-			delay = 60000;
-		} else {
-			delay = 10000;
-		}
-		await new Promise((resolve) => setTimeout(resolve, delay));
+			// Wait for the heist to start (e.g., 60 seconds)
+			let delay = 0;
+			if (process.env.ENVIRONMENT !== 'dev' && process.env.ENVIRONMENT !== 'debug') {
+				delay = 60000;
+			} else {
+				delay = 10000;
+			}
+			await new Promise((resolve) => setTimeout(resolve, delay));
 
-		// Check if there are enough participants for the heist
-		if (participants.length < MIN_PARTICIPANTS) {
-			participants = [];
-			isHeistInProgress = false;
-			await chatClient.say(channel, `The heist requires a minimum of ${MIN_PARTICIPANTS} participants. The heist has been canceled.`);
-			return;
-		}
+			game.accepting = false;
+			const participants = [...game.members.keys()];
+			if (participants.length < MIN_PARTICIPANTS) {
+				await chatClient.say(channel, `The heist requires a minimum of ${MIN_PARTICIPANTS} participants. The heist has been canceled.`);
+				return;
+			}
 
-		// Calculate success rate
-		let successRate = calculateSuccessRate(zoneDifficulty, participants);
-		switch (zoneDifficulty) {
-			case 'high':
-				successRate += 0.2; // Increase success rate for high difficulty zones
-				break;
-			case 'moderate':
-				successRate += 0.1; // Increase success rate for moderate difficulty zones
-				break;
-			case 'low':
-				successRate -= 0.1; // Decrease success rate for low difficulty zones
-				break;
-			default:
-				break;
-		}
+			// Calculate success rate
+			let successRate = calculateSuccessRate(zoneDifficulty, participants);
+			switch (zoneDifficulty) {
+				case 'high':
+					successRate += 0.2; // Increase success rate for high difficulty zones
+					break;
+				case 'moderate':
+					successRate += 0.1; // Increase success rate for moderate difficulty zones
+					break;
+				case 'low':
+					successRate -= 0.1; // Decrease success rate for low difficulty zones
+					break;
+				default:
+					break;
+			}
 
-		// Determine if the heist is successful
-		const isSuccessful = randomInt(1, 101) <= successRate * 100;
+			// Determine if the heist is successful
+			const isSuccessful = randomInt(1, 101) <= successRate * 100;
 
-		// Determine the potential loot
-		let loot: number = 0;
-		let stolenItems: string[] = [];
-		let donorDetails: Array<{ userId: string; amount: number }> = [];
-
-		if (isSuccessful) {
-			// If the chosen zone is the special 'bank' zone, perform a conservative bank heist:
-			// - sample a small number of user BankAccounts
-			// - take up to donorMaxPercent or donorMaxAbsolute from each (capped)
-			// - attempt to perform all debits in a transaction when possible
-			// - distribute collected pool to winners' wallets
-			// - check all players in the heist and remove there bank accounts from the pool
-			if (zoneName === 'bank') {
-				// Conservative defaults
-				const donorSampleSize = 5;
-				const donorMinBalance = 1000;
-				const donorMaxPercent = 0.1; // 10%
-				const donorMaxAbsolute = 500; // absolute cap per donor
-				const needed = amount;
-
-				// Fetch candidate donors (limit to a few times sample size to randomize)
-				const candidates = await BankAccount.find({ 'balance.bank': { $gte: donorMinBalance } }).limit(donorSampleSize * 5).lean();
-				if (!candidates || candidates.length === 0) {
-					// No eligible donors — heist fails
-					loot = 0;
-					stolenItems = [];
-				} else {
-					// shuffle candidates using crypto-random Fisher-Yates
-					for (let i = candidates.length - 1; i > 0; i--) {
-						const j = randomInt(0, i + 1);
-						[candidates[i], candidates[j]] = [candidates[j], candidates[i]];
-					}
-					const donors = candidates.slice(0, donorSampleSize);
-
-					let collected = 0;
-					donorDetails = [];
-					// Use a synchronous SQLite transaction so concurrent requests cannot
-					// interleave account updates while the heist is collecting funds.
-					let usedTransaction = false;
-					try {
-						const result = withSqliteTransaction(() => {
-							let total = 0;
-							const details: Array<{ userId: string; amount: number }> = [];
-							for (const donor of donors) {
-								if (total >= needed) break;
-								const maxFromDonor = Math.min(Math.floor(((donor.balance && donor.balance.bank) || 0) * donorMaxPercent), donorMaxAbsolute);
-								const take = Math.min(maxFromDonor, needed - total);
-								if (take <= 0) continue;
-								const debited = BankAccount.findOneAndUpdate(
-									{ userId: donor.userId, 'balance.bank': { $gte: take } },
-									{ $inc: { 'balance.bank': -take }, $set: { updatedAt: new Date() } },
-									{ returnDocument: 'after' }
-								).execSync();
-								if (!debited) continue;
-								TransactionLog.createSync({ type: 'withdraw', from: donor.userId, amount: take, meta: { reason: 'heist' } });
-								total += take;
-								details.push({ userId: donor.userId, amount: take });
-							}
-							return { total, details };
-						});
-						collected = result.total;
-						donorDetails = result.details;
-						usedTransaction = collected > 0;
-						logger.debug(usedTransaction ? 'Heist: SQLite transaction committed' : 'Heist: SQLite transaction had no eligible funds', { collected, donorDetails });
-					} catch (err) {
-						logger.error('Bank heist SQLite transaction failed; transaction was rolled back', err);
-					}
-
-					if (!usedTransaction) {
-						// Non-transactional fallback: attempt to withdraw from each donor individually
-						for (const donor of donors) {
-							if (collected >= needed) break;
-							const maxFromDonor = Math.min(Math.floor(((donor.balance && donor.balance.bank) || 0) * donorMaxPercent), donorMaxAbsolute);
-							const take = Math.min(maxFromDonor, needed - collected);
-							if (take <= 0) continue;
-							try {
-								await economyService.withdraw(donor.userId, take);
-								collected += take;
-								donorDetails.push({ userId: donor.userId, amount: take });
-							} catch (err) {
-								// skip donors that couldn't be debited
-								logger.warn('Failed to withdraw from donor in fallback path', donor.userId, err);
-							}
+			const numWinners = randomInt(1, participants.length + 1);
+			// Randomly select the winners using Fisher-Yates shuffle
+			const participantsShuffled = participants.slice();
+			for (let i = participantsShuffled.length - 1; i > 0; i--) {
+				const j = randomInt(0, i + 1);
+				[participantsShuffled[i], participantsShuffled[j]] = [participantsShuffled[j], participantsShuffled[i]];
+			}
+			const winners = participantsShuffled.slice(0, numWinners);
+			const donorDetails: Array<{ userId: string; amount: number }> = [];
+			const bank = zoneName === 'bank';
+			const reward = isSuccessful && !bank ? calculateLoot(amount, zoneDifficulty) : { totalAmount: 0, items: [] };
+			let loot = reward.totalAmount;
+			const stolenItems = reward.items;
+			if (isSuccessful) {
+				withSqliteTransaction(() => {
+					if (bank) {
+						const players = new Set(game.members.values());
+						const candidates = BankAccount.find({ 'balance.bank': { $gte: 1000 } }).limit(25).execSync()
+							.filter(account => !players.has(account.userId));
+						for (let i = candidates.length - 1; i > 0; i--) {
+							const j = randomInt(0, i + 1);
+							[candidates[i], candidates[j]] = [candidates[j], candidates[i]];
 						}
-						logger.debug('Heist: fallback collected', { collected, donorDetails });
+						for (const donor of candidates.slice(0, 5)) {
+							const take = Math.min(Math.floor(donor.balance.bank / 10), 500, amount - loot);
+							if (take <= 0) break;
+							const debited = BankAccount.findOneAndUpdate(
+								{ userId: donor.userId, 'balance.bank': { $gte: take } },
+								{ $inc: { 'balance.bank': -take } }
+							).execSync();
+							if (!debited) continue;
+							TransactionLog.createSync({ type: 'withdraw', from: donor.userId, amount: take, meta: { reason: 'heist' } });
+							donorDetails.push({ userId: donor.userId, amount: take });
+							loot += take;
+						}
 					}
-
-					loot = collected;
-					stolenItems = [];
-				}
-			} else {
-				const lootResult = calculateLoot(amount, zoneDifficulty);
-				loot = lootResult.totalAmount;
-				stolenItems = lootResult.items;
-			}
-		}
-		// logger.debug('Stolen Items:', stolenItems);
-
-		//
-		const numWinners = randomInt(1, participants.length + 1);
-		const winningAmount = Math.floor(loot / numWinners);
-		// Randomly select the winners using Fisher-Yates shuffle
-		const participantsShuffled = participants.slice();
-		for (let i = participantsShuffled.length - 1; i > 0; i--) {
-			const j = randomInt(0, i + 1);
-			[participantsShuffled[i], participantsShuffled[j]] = [participantsShuffled[j], participantsShuffled[i]];
-		}
-		const winners = participantsShuffled.slice(0, numWinners);
-
-		// Construct the result message
-		let resultMessage = `Heist initiated by ${user}.`;
-		if (isSuccessful) {
-			resultMessage += ' The heist was successful!';
-			for (const winner of winners) {
-				// Credit each winner's wallet via adapter.creditWallet
-				try {
-					logger.debug('Heist: crediting winner', { winner, winningAmount, channelId });
-					if (zoneName === 'bank') {
-						// For bank heists, credit the BankAccount directly so deposits are recorded
-						logger.debug('Heist: depositing to bank account for winner', { winner, winningAmount });
-						await economyService.deposit(winner, winningAmount);
-					} else {
-						await balanceAdapter.creditWallet(winner, winningAmount, winner, channelId);
-					}
-				} catch (err) {
-					logger.warn('Failed to credit winner in heist', err);
-				}
-			}
-
-			// Check if there are any winners
-			if (winners.length > 0) {
-				resultMessage += ` Congratulations to the winners: ${winners.join(', ')}.`;
-			} else {
-				resultMessage += ' Unfortunately, no one won the heist.';
-			}
-
-			resultMessage += ` You managed to steal ${loot} units of loot. You stole the following items: ${stolenItems.join(', ')}`;
-			// Save updated injury data to SQLite
-			await saveInjuryDataToSqlite(convertToInjuryData(participantData));
-
-			// If bank heist, append masked donor summary and set cooldown
-			if (zoneName === 'bank') {
-				// Build a masked summary of donors: show first 3 chars then ****
-				const masked = (donorDetails || []).map(d => {
-					const id = String(d.userId || '');
-					const label = id.length > 3 ? `${id.slice(0, 3)}****` : `${id}****`;
-					return `${label} (${d.amount})`;
+					winners.forEach((name, index) => {
+						const share = Math.floor(loot / winners.length) + Number(index < loot % winners.length);
+						const id = game.members.get(name);
+						if (!id) throw new Error('Missing heist participant');
+						pay(id, share, bank);
+					});
 				});
-				if (masked.length > 0) {
-					resultMessage += ` Donors hit: ${masked.join(', ')}.`;
-				}
-				// Set channel cooldown
-				bankCooldowns.set(channelId ?? channel, Date.now() + BANK_COOLDOWN_MS);
 			}
-		} else {
-			resultMessage += ' The heist failed. Better luck next time!';
-			// Loop through each participant
-			for (const participant of participants) {
-				// Check for injury chance (90%)
-				if (randomInt(0, 100) < 90) {
-					const injurySeverity = determineInjurySeverity();
+			settled = true;
 
-					// Assign the injury and get the injury details
-					const injury = assignInjury(participant, injurySeverity);
+			let resultMessage = `Heist initiated by ${user}.`;
+			if (isSuccessful) {
+				resultMessage += ' The heist was successful!';
+				// Check if there are any winners
+				if (winners.length > 0) {
+					resultMessage += ` Congratulations to the winners: ${winners.join(', ')}.`;
+				} else {
+					resultMessage += ' Unfortunately, no one won the heist.';
+				}
 
-					// Update participantData with the new injury
-					if (participantData[participant]) {
-						participantData[participant].injuries.push(injury);
-					} else {
-						participantData[participant] = { injuries: [injury] };
+				resultMessage += ` You managed to steal ${loot} units of loot. You stole the following items: ${stolenItems.join(', ')}`;
+				// Save updated injury data to SQLite
+				await saveInjuryDataToSqlite(convertToInjuryData(participantData));
+
+				// If bank heist, append masked donor summary and set cooldown
+				if (zoneName === 'bank') {
+					// Build a masked summary of donors: show first 3 chars then ****
+					const masked = (donorDetails || []).map(d => {
+						const id = String(d.userId || '');
+						const label = id.length > 3 ? `${id.slice(0, 3)}****` : `${id}****`;
+						return `${label} (${d.amount})`;
+					});
+					if (masked.length > 0) {
+						resultMessage += ` Donors hit: ${masked.join(', ')}.`;
 					}
+					// Set channel cooldown
+					bankCooldowns.set(channelId ?? channel, Date.now() + BANK_COOLDOWN_MS);
+				}
+			} else {
+				resultMessage += ' The heist failed. Better luck next time!';
+				// Loop through each participant
+				for (const participant of participants) {
+					// Check for injury chance (90%)
+					if (randomInt(0, 100) < 90) {
+						const injurySeverity = determineInjurySeverity();
 
-					// Save updated injury data to SQLite
-					await saveInjuryDataToSqlite(convertToInjuryData(participantData));
+						// Assign the injury and get the injury details
+						const injury = assignInjury(participant, injurySeverity);
 
-					// Log the updated participantData
-					// logger.debug('Updated ParticipantData:', participantData);
+						// Update participantData with the new injury
+						if (participantData[participant]) {
+							participantData[participant].injuries.push(injury);
+						} else {
+							participantData[participant] = { injuries: [injury] };
+						}
 
-					// Construct the result message with injury details
-					resultMessage += ` ${participant} received a ${injury.severity} injury and needs to recover for ${Math.floor(injury.duration / 60)} minutes. ${injury.description}`;
+						// Save updated injury data to SQLite
+						await saveInjuryDataToSqlite(convertToInjuryData(participantData));
+
+						// Log the updated participantData
+						// logger.debug('Updated ParticipantData:', participantData);
+
+						// Construct the result message with injury details
+						resultMessage += ` ${participant} received a ${injury.severity} injury and needs to recover for ${Math.floor(injury.duration / 60)} minutes. ${injury.description}`;
+					}
 				}
 			}
+
+			// Send the result message to the chat
+			await chatClient.say(channel, resultMessage);
+
+		} finally {
+			games.delete(channelId);
+			if (!settled) withSqliteTransaction(() => {
+				for (const id of game.members.values()) pay(id, game.stake);
+			});
 		}
-
-		// Helper function to convert participantData to InjuryData
-		function convertToInjuryData(participantData: { [participantName: string]: { injuries: Injury[] } }): InjuryData {
-			const injuryData: InjuryData = {};
-			for (const participantName in participantData) {
-				injuryData[participantName] = participantData[participantName].injuries;
-			}
-			return injuryData;
-		}
-
-		// Send the result message to the chat
-		await chatClient.say(channel, resultMessage);
-
-		// Empty the participants array after the heist finishes
-		participants = [];
-
-		// Set heist in progress to false
-		isHeistInProgress = false;
 	}
 };
+
+// Helper function to convert participantData to InjuryData
+function convertToInjuryData(participantData: { [participantName: string]: { injuries: Injury[] } }): InjuryData {
+	const injuryData: InjuryData = {};
+	for (const participantName in participantData) {
+		injuryData[participantName] = participantData[participantName].injuries;
+	}
+	return injuryData;
+}
 
 const minorInjuryDescriptions = [
 	'twisted an ankle while jumping over a fence',
@@ -911,7 +827,7 @@ function getValue(item: number | Gems | Antique | Artwork | Cash): number {
 async function deleteEntryFromDatabase(user: string): Promise<void> {
 	try {
 		// Find and delete the entry corresponding to the user from the database
-		await InjuryModel.deleteOne({ participant: user });
+		await InjuryModel.deleteOne({ participantName: user });
 		logger.debug(`Entry for ${user} deleted from the database.`);
 	} catch (error) {
 		logger.error(`Error deleting entry for ${user} from the database:`, error);
@@ -920,13 +836,15 @@ async function deleteEntryFromDatabase(user: string): Promise<void> {
 }
 
 // Handle the join command
-(async () => {
-	const chatClient: ChatClient = await getChatClient();
+export function registerChatHandlers(chatClient: ChatClient) {
+	if (registered.has(chatClient)) return;
+	registered.add(chatClient);
 	chatClient.onMessage(async (channel: string, user: string, message: string, msg) => {
 		const command = message.trim().toLowerCase();
 		const channelId = msg.channelId;
 
-		if (command === '!join' && isHeistInProgress && !participants.includes(user)) {
+		const game = games.get(channelId || channel);
+		if (command === '!join' && game?.accepting && !game.members.has(user)) {
 			// Check if the user has any recorded injuries
 			if (participantData[user] && participantData[user].injuries.length > 0) {
 				const injury = participantData[user].injuries[0];
@@ -942,15 +860,15 @@ async function deleteEntryFromDatabase(user: string): Promise<void> {
 				}
 			}
 
-			// Continue with the join process using balanceAdapter to debit the user's wallet
-			const joinerId = msg.userInfo.userId ?? msg.userInfo.userName;
-			const debited = await balanceAdapter.debitWallet(joinerId, betAmount, msg.userInfo.userName, channelId);
-			if (!debited) {
+			if (!game.accepting || games.get(channelId || channel) !== game) return;
+			const joined = enter(game, user, msg);
+			if (joined === undefined) return;
+			if (!joined) {
 				await chatClient.say(channel, 'Insufficient balance to join the heist.');
 				return;
 			}
 
-			participants.push(user);
+
 
 			// Add the user to the participantData object if not already present
 			if (!participantData[user]) {
@@ -959,5 +877,5 @@ async function deleteEntryFromDatabase(user: string): Promise<void> {
 			await chatClient.say(channel, `${user} has joined the heist!`);
 		}
 	});
-})();
+}
 export default heist;

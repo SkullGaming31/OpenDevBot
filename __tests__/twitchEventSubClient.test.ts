@@ -621,4 +621,14 @@ describe('native Twitch EventSub client', () => {
 		expect(remoteSubscriptions).toHaveLength(2);
 		listener.stop();
 	});
+
+	test("silent EventSub connection retries without an initial welcome", async () => {
+		jest.useFakeTimers();
+		const listener = new TwitchEventSubClient({} as TwitchApiClient);
+		await listener.onChannelCheer("42", jest.fn());
+		listener.start();
+		await jest.advanceTimersByTimeAsync(300000);
+		listener.stop();
+		expect(FakeWebSocket.instances.length).toBeGreaterThan(1);
+	});
 });

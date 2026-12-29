@@ -1,7 +1,9 @@
 import type { ChatMessage } from '../../twitch/types';
 import { getChatClient } from '../../chat';
-import { IUser, UserModel } from '../../database/models/userModel';
-import balanceAdapter from '../../services/balanceAdapter';
+import { UserModel } from '../../database/models/userModel';
+import BankAccount from '../../database/models/bankAccount';
+import { withSqliteTransaction } from '../../database/sqliteConnection';
+import { resolveAccountId } from '../../services/accountIdentity';
 import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
 
@@ -50,81 +52,42 @@ const shop: Command = {
 			return chatClient.say(channel, `Please provide a valid action. Usage: ${shop.usage}`);
 		}
 
-		const existingUser = await UserModel.findOne({ id: userId });
-
-		if (!existingUser) {
-			return chatClient.say(channel, 'User not found');
-		}
-
-		// Read wallet balance explicitly via adapter so wallet vs bank semantics are clear
-		const balance = await (await import('../../services/balanceAdapter')).getWalletBalance(userId, user, msg.channelId);
-
-
 		switch (action) {
 			case 'buy':
-				if (!itemName) {
-					return chatClient.say(channel, 'Please provide an item name. Usage: !shop buy <itemname>');
-				}
+			case 'sell': {
+				if (!itemName) return chatClient.say(channel, shop.usage || '!shop <buy|sell> <item>');
+				const item = Object.values(itemSellPrices).find(entry => entry.name.toLowerCase() === itemName.toLowerCase());
+				if (!item) return chatClient.say(channel, 'That item is not available in the shop.');
+				if (!userId || !msg.channelId) return chatClient.say(channel, 'Unable to identify your channel account.');
+				const buying = action === 'buy';
+				const result = withSqliteTransaction(() => {
+					const filter = { id: userId, channelId: msg.channelId };
+					const profile = UserModel.findOne(filter).execSync();
+					if (!profile) return 'User not found in this channel.';
+					const inventory = [...(profile.inventory ?? [])];
+					if (buying) inventory.push(item.name);
+					else {
+						const index = inventory.findIndex(name => name.toLowerCase() === item.name.toLowerCase());
+						if (index < 0) return 'That item is not in your inventory.';
+						inventory.splice(index, 1);
+					}
 
-				const itemPrice = getItemPrice(itemName);
-
-				if (!itemPrice) {
-					return chatClient.say(channel, `Item "${itemName}" is not available in the shop.`);
-				}
-
-				if (balance < itemPrice) {
-					return chatClient.say(channel, 'Insufficient balance to purchase this item.');
-				}
-
-				// Debit the user's wallet via adapter and then update inventory
-				const debited = await balanceAdapter.debitWallet(userId, itemPrice, user, msg.channelId);
-				if (!debited) return chatClient.say(channel, 'Insufficient balance to purchase this item.');
-
-				const updatedUser: Partial<IUser> = {
-					id: userId,
-					inventory: [...(existingUser.inventory ?? []), itemName],
-				};
-
-				await UserModel.findOneAndUpdate({ id: userId, channelId: msg.channelId }, updatedUser);
-
-				chatClient.say(channel, `Item "${itemName}" purchased successfully.`);
-				break;
-
-			case 'sell':
-				if (!itemName) {
-					return chatClient.say(channel, 'Please provide an item name. Usage: !shop sell <itemname>');
-				}
-
-				// Check if the item is in the user's inventory
-				const itemIndex = existingUser.inventory?.indexOf(itemName);
-
-				if (itemIndex === undefined || itemIndex === -1) {
-					return chatClient.say(channel, `Item "${itemName}" is not in your inventory.`);
-				}
-
-				const updatedInventory = [...(existingUser.inventory ?? [])];
-				updatedInventory.splice(itemIndex, 1);
-
-				// Get the sell price of the item
-				const sellPrice = getItemSellPrice(itemName);
-
-				if (!sellPrice) {
-					return chatClient.say(channel, `Item "${itemName}" cannot be sold.`);
-				}
-
-				// Credit the user's wallet via adapter
-				await balanceAdapter.creditWallet(userId, sellPrice, user, msg.channelId);
-
-				const updatedUserSell: Partial<IUser> = {
-					id: userId,
-					inventory: updatedInventory,
-				};
-
-				await UserModel.findOneAndUpdate({ id: userId, channelId: msg.channelId }, updatedUserSell);
-
-				chatClient.say(channel, `Item "${itemName}" sold successfully.`);
-				break;
-
+					const account = resolveAccountId(user, userId);
+					const wallet = BankAccount.findOneAndUpdate(
+						buying ? { userId: account, 'balance.wallet': { $gte: item.price } } : { userId: account },
+						{ $inc: { 'balance.wallet': buying ? -item.price : item.price }, $setOnInsert: { username: user, 'balance.bank': 0 } },
+						{ upsert: !buying, returnDocument: 'after' }
+					).execSync();
+					if (!wallet) {
+						if (buying) return 'Insufficient balance to purchase this item.';
+						throw new Error('Unable to credit shop sale');
+					}
+					const saved = UserModel.findOneAndUpdate({ ...filter, _id: profile._id }, { $set: { inventory } }).execSync();
+					if (!saved) throw new Error('Unable to update inventory');
+					return 'Item "' + item.name + '" ' + (buying ? 'purchased' : 'sold') + ' successfully.';
+				});
+				return chatClient.say(channel, result);
+			}
 			case 'list':
 				// Get the list of available items
 				const availableItems = getAvailableItems();
@@ -139,53 +102,25 @@ const shop: Command = {
 					return `${item.name} (${item.price} ${currencyName})`;
 				});
 
-				const maxCharacters = 500;
+				const maxCharacters = 450;
 				let message = `Available items in the shop: ${itemList[0]}`;
 				for (let i = 1; i < itemList.length; i++) {
 					const newItem = `, ${itemList[i]}`;
 					if (message.length + newItem.length <= maxCharacters) {
 						message += newItem;
 					} else {
-						chatClient.say(channel, message);
+						await chatClient.say(channel, message);
 						message = newItem;
 					}
 				}
 
 				if (message.length > 0) {
-					chatClient.say(channel, message);
+					await chatClient.say(channel, message);
 				}
 				break;
 		}
 	},
 };
-
-/**
- * Retrieves the price of an item in the shop.
- *
- * @param {string} itemName - The name of the item
- * @returns {number | undefined} The price of the item, or undefined if the
- * item is not available
- */
-function getItemPrice(itemName: string): number | undefined {
-	const lowerCaseItemName = itemName.toLowerCase(); // Convert the item name to lowercase
-	const item = Object.values(itemSellPrices).find(
-		(item) => item.name.toLowerCase() === lowerCaseItemName
-	);
-	return item?.price;
-}
-
-/**
- * Retrieves the price of an item for selling. This is the same as the price
- * of buying the item.
- *
- * @param {string} itemName - The name of the item
- * @returns {number | undefined} The price of the item, or undefined if the
- * item is not available
- */
-function getItemSellPrice(itemName: string): number | undefined {
-	return getItemPrice(itemName);
-}
-
 
 /**
  * Retrieves the available items in the shop.

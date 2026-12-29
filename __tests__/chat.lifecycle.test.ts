@@ -70,7 +70,7 @@ describe('chat lifecycle and message handling', () => {
 		jest.doMock('../src/util/constants', () => ({
 			TwitchActivityWebhookID: 'webhook-id',
 			TwitchActivityWebhookToken: 'webhook-token',
-			broadcasterInfo: [{ id: '31124455', name: 'canadiendragon' }],
+			broadcasterInfo: [{ id: '31124455', name: 'firstchannel' }],
 			openDevBotID: '659523613',
 		}));
 		jest.doMock('../src/util/util', () => ({ sleep: jest.fn().mockResolvedValue(undefined) }));
@@ -88,12 +88,12 @@ describe('chat lifecycle and message handling', () => {
 		}
 	});
 
-	test('connects once, reconnects for configured channels, and joins after the startup delay', async () => {
+	test('connects once without interrupting authentication, and joins after the startup delay', async () => {
 		const { initializeChat, joinedChannels } = await import('../src/chat');
 		await initializeChat();
 
 		expect(chatClient.connect).toHaveBeenCalledTimes(1);
-		expect(chatClient.reconnect).toHaveBeenCalledTimes(1);
+		expect(chatClient.reconnect).not.toHaveBeenCalled();
 		expect(joinedChannels.has('opendevbot')).toBe(false);
 		expect(joinedChannels.has('firstchannel')).toBe(true);
 
@@ -150,5 +150,91 @@ describe('chat lifecycle and message handling', () => {
 		expect(LurkMessageModel.deleteOne).toHaveBeenCalledWith({ id: 'user-1' });
 		expect(chatClient.say).toHaveBeenNthCalledWith(1, '#canadiendragon', 'Chatter is no longer lurking');
 		expect(chatClient.say).toHaveBeenNthCalledWith(2, '#canadiendragon', "Chatter, lurker's lurk message: back soon");
+	});
+
+	test("100 repeated lookups should leave one periodic save and none after shutdown", async () => {
+		usernames = [];
+		const { getChatClient, shutdownChat } = await import("../src/chat");
+		const start = jest.getTimerCount();
+		for (let i = 0; i < 100; i++)
+			await getChatClient();
+		const active = jest.getTimerCount() - start;
+		await shutdownChat();
+		expect([active, jest.getTimerCount() - start]).toEqual([1, 0]);
+	});
+	test("runtime restart installs a command listener on the replacement client", async () => {
+		const { initializeChat, restartChat } = await import("../src/chat");
+		await initializeChat();
+		chatClient.onMessage.mockClear();
+		await Promise.all([restartChat(), restartChat()]);
+		expect(chatClient.onMessage).toHaveBeenCalledTimes(1);
+		await restartChat();
+		expect(chatClient.onMessage).toHaveBeenCalledTimes(2);
+	});
+	test("10 viewer joins should not produce bot moderator instructions", async () => {
+		usernames = [];
+		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
+		userApiClient.moderation.checkUserMod.mockResolvedValue(false);
+		const { getChatClient } = await import("../src/chat");
+		await getChatClient();
+		for (let i = 0; i < 10; i++)
+			await chatClient.handlers.join("firstchannel", "viewer" + i);
+		expect([chatClient.say.mock.calls.length, chatClient.action.mock.calls.length]).toEqual([0, 0]);
+	});
+	test("unknown chat commands should not require Twitch editor API calls", async () => {
+		const { initializeChat } = await import("../src/chat");
+		await initializeChat();
+		for (let i = 0; i < 50; i++)
+			await chatClient.handlers.message("firstchannel", "viewer", "!unknown", { userInfo: { userId: "42", userName: "viewer", displayName: "Viewer" }, channelId: "31124455" });
+		expect(userApiClient.channels.getChannelEditors).not.toHaveBeenCalled();
+	});
+	test("watch time pauses after stream stops even if viewer stays in IRC", async () => {
+		usernames = [];
+		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
+		UserModel.findOne.mockResolvedValue({ watchTime: 0, save: jest.fn() });
+		const { getChatClient } = await import("../src/chat");
+		await getChatClient();
+		await chatClient.handlers.join("firstchannel", "viewer");
+		await jest.advanceTimersByTimeAsync(30000);
+		userApiClient.streams.getStreamByUserId.mockResolvedValue(null);
+		await jest.advanceTimersByTimeAsync(120000);
+		const last = UserModel.findOneAndUpdate.mock.calls.reduce((sum: number, call: any) => sum + call[1].$inc.watchTime, 0);
+		expect(last).toBe(30000);
+	});
+	test("known bot exclusions and normal chatter credit", async () => {
+		usernames = [];
+		const { initializeChat } = await import("../src/chat");
+		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
+		userApiClient.chat.getChatters.mockResolvedValue({ data: [{ userName: "helperbot", userId: "71" }, { userName: "viewer", userId: "72" }] });
+		const known = (await import("../src/database/models/knownBotsModel")).default;
+		(known.findOne as jest.Mock).mockResolvedValueOnce({ username: "helperbot" });
+		const { creditWallet } = await import("../src/services/balanceAdapter");
+		await initializeChat();
+		await jest.advanceTimersByTimeAsync(60000);
+		expect((creditWallet as jest.Mock).mock.calls.map(x => x[0])).toEqual(["72"]);
+	});
+	test("one viewer in a second channel records time against that channel", async () => {
+		usernames = [];
+		const { broadcasterInfo } = await import("../src/util/constants");
+		broadcasterInfo.push({ ...broadcasterInfo[0], id: "2222", name: "other" });
+		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
+		const { getChatClient } = await import("../src/chat");
+		await getChatClient();
+		await chatClient.handlers.join("other", "viewer");
+		expect(userApiClient.streams.getStreamByUserId).toHaveBeenCalledWith("2222");
+	});
+	test("one viewer after 50 client lookups should reuse the joined viewer identity", async () => {
+		process.env.ENVIRONMENT = "prod";
+		usernames = [];
+		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
+		UserModel.findOne.mockResolvedValue({ watchTime: 0, save: jest.fn() });
+		const { getChatClient } = await import("../src/chat");
+		for (let i = 0; i < 50; i++)
+			await getChatClient();
+		await chatClient.handlers.join("firstchannel", "viewer");
+		userApiClient.users.getUserByName.mockClear();
+		userApiClient.channels.getChannelInfoById.mockClear();
+		await jest.advanceTimersByTimeAsync(60000);
+		expect([userApiClient.users.getUserByName.mock.calls.length, userApiClient.channels.getChannelInfoById.mock.calls.length]).toEqual([0, 0]);
 	});
 });

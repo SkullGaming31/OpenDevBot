@@ -38,7 +38,7 @@ const gamble: Command = {
 			// Retrieve or create the bank account for this user via the balance adapter
 			let acct;
 			try {
-				acct = await balanceAdapter.getOrCreate(userKey);
+				acct = await balanceAdapter.getOrCreate(userKey, msg.userInfo.userName);
 			} catch (error) {
 				logger.error('Error retrieving account via balanceAdapter:', error);
 				await chatClient.say(channel, 'An error occurred while retrieving your account.');
@@ -59,21 +59,21 @@ const gamble: Command = {
 			let amount: number;
 
 			if (args[0] === 'all') {
-				// Gamble all bank balance
-				amount = Math.max(0, acct?.balance?.bank ?? 0); // Ensure amount is positive
+				// Gamble all wallet funds
+				amount = Math.max(0, acct?.balance?.wallet ?? 0); // Ensure amount is positive
 			} else if (args[0].endsWith('%')) {
 				// Gamble a percentage of the balance
-				const percentage = parseInt(args[0].slice(0, -1));
-				if (isNaN(percentage) || percentage < 0 || percentage > 100) {
+				const percentage = Number(args[0].slice(0, -1));
+				if (!Number.isInteger(percentage) || percentage < 0 || percentage > 100) {
 					return chatClient.say(channel, `Please provide a valid percentage for gambling. Usage: ${gamble.usage}`);
 				}
-				amount = Math.floor((acct?.balance?.bank ?? 0) * (percentage / 100));
+				amount = Math.floor((acct?.balance?.wallet ?? 0) * (percentage / 100));
 			} else {
 				// Gamble a specific amount
-				amount = parseInt(args[0]);
-				if (isNaN(amount) || amount <= 0) {
-					return chatClient.say(channel, `Please provide a valid amount greater than 0 for gambling. Usage: ${gamble.usage}`);
-				}
+				amount = Number(args[0]);
+			}
+			if (!Number.isSafeInteger(amount) || amount <= 0) {
+				return chatClient.say(channel, `Please provide a valid amount greater than 0 for gambling. Usage: ${gamble.usage}`);
 			}
 
 			// Attempt to debit the wager from the user's wallet first

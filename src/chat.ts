@@ -1,5 +1,5 @@
 import { TwitchChatClient } from './twitch/chatClient';
-import type { ChatMessage, TwitchChatClient as ChatClient, UserIdResolvable, UserNameResolvable } from './twitch/types';
+import type { ChatMessage, TwitchChatClient as ChatClient, UserIdResolvable } from './twitch/types';
 import fs from 'fs';
 import path from 'path';
 import { getUserApi } from './api/userApiClient';
@@ -13,7 +13,6 @@ import logger from './util/logger';
 import { EmbedBuilder } from 'discord.js';
 import { enqueueWebhook } from './Discord/webhookQueue';
 import { UserModel } from './database/models/userModel';
-import type { IUser } from './database/models/userModel';
 import { creditWallet } from './services/balanceAdapter';
 import { parseCommandText, getCooldownRemaining, checkCommandPermission } from './util/commandHelpers';
 import { broadcast } from './util/monitorBroadcaster';
@@ -43,8 +42,30 @@ export async function handleAutoRemoveLurk(channel: string, user: string, text: 
 	}
 }
 
-const viewerWatchTimes: Map<string, { joinedAt: number; watchTime: number; intervalId: NodeJS.Timeout }> = new Map();
-const UPDATE_INTERVAL = 30000; // 30 seconds
+interface Viewer {
+	channelId: string;
+	login: string;
+	id?: string;
+	since: number;
+	live: boolean;
+}
+
+const viewerWatchTimes = new Map<string, Viewer>();
+const joinTimers = new Set<NodeJS.Timeout>();
+const channelKey = (channel: string) => channel.replace(/^#/, '').toLowerCase();
+const viewerKey = (channel: string, user: string) => channelKey(channel) + ':' + user.toLowerCase();
+
+async function saveViewer(viewer: Viewer, now: number) {
+	if (!viewer.id || !viewer.live || now <= viewer.since) return;
+	const elapsed = now - viewer.since;
+	viewer.since = now;
+	await UserModel.findOneAndUpdate(
+		{ id: viewer.id, channelId: viewer.channelId },
+		{ $inc: { watchTime: elapsed }, $set: { username: viewer.login }, $setOnInsert: { roles: 'User' } },
+		{ upsert: true }
+	);
+}
+
 // Ensure we only start the periodic social message once per process
 let periodicSocialTimerStarted = false;
 let periodicChatterCreditTimerStarted = false;
@@ -66,7 +87,7 @@ export const joinedChannels: Set<string> = new Set<string>();
  * @param commandsDir The directory to load commands from
  * @param commands The object to store the loaded commands in
  */
-async function loadCommands(commandsDir: string, commands: Record<string, Command>): Promise<void> {
+async function loadCommands(commandsDir: string, commands: Record<string, Command>, client: ChatClient): Promise<void> {
 	const commandModules = fs.readdirSync(commandsDir);
 
 	for (const module of commandModules) {
@@ -78,18 +99,16 @@ async function loadCommands(commandsDir: string, commands: Record<string, Comman
 			if (base === 'archive') {
 				continue;
 			}
-			await loadCommands(modulePath, commands); // Recursively load commands in subdirectories
+			await loadCommands(modulePath, commands, client); // Recursively load commands in subdirectories
 			continue;
 		}
 
 		if (!isAllowedFileExtension(module) || isIndexFile(module)) { continue; }
 
-		// const { name } = path.parse(module);
-		// const command = (await import(modulePath)).default;
-		// commands[name] = command;
-		// registerCommand(command);
 		const { name } = path.parse(module);
-		const command = (await import(modulePath)).default;
+		const loaded = await import(modulePath);
+		loaded.registerChatHandlers?.(client);
+		const command = loaded.default;
 		// Set the name property within the command object if it's not already set
 		command.name = command.name || name;
 		commands[command.name] = command; // Register the command with its name
@@ -119,7 +138,10 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 		? 30 * 1000
 		: 60 * 1000;
 
+	let running = false;
 	const creditCycle = async () => {
+		if (running) return;
+		running = true;
 		try {
 			const broadcasterUserId = broadcasterInfo[0].id as UserIdResolvable;
 			// Check live status first
@@ -135,17 +157,21 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 			if (!isLive) return;
 
 			// Fetch chatters in pages of 100 and credit them
-			let after: string | undefined = undefined;
+			let after: string | undefined;
+			const seen = new Set<string>();
+			const cursors = new Set<string>();
 			/* eslint-disable no-constant-condition */
 			while (true) {
 				const resp = await userApiClient.chat.getChatters(broadcasterUserId, { after, limit: 100 });
 				const chatters = resp?.data || [];
 				for (const chatter of chatters) {
+					if (seen.has(chatter.userId)) continue;
+					seen.add(chatter.userId);
 					try {
 						const knownBots = await knownBotsModel.findOne<Bots>({ username: chatter.userName });
 						const isBot = knownBots && chatter.userName.toLowerCase() === knownBots.username.toLowerCase();
 						const isIgnoredUser = ['opendevbot', 'streamelements', 'streamlabs'].includes(chatter.userName.toLowerCase());
-						if (isBot || !isIgnoredUser) {
+						if (!isBot && !isIgnoredUser) {
 							const channelId = String(broadcasterInfo[0].id ?? '');
 							const existingUser = await UserModel.findOne({ id: chatter.userId, channelId });
 							if (existingUser) {
@@ -167,14 +193,15 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 						logger.error('Error during crediting chatter', e as Error);
 					}
 				}
-				// Stop when the current page is shorter than the requested limit.
-				if (!resp || !resp.data || resp.data.length < 100) break;
-				after = resp.pagination?.cursor;
-				if (!after) break;
+				after = resp?.pagination?.cursor;
+				if (!after || cursors.has(after)) break;
+				cursors.add(after);
 			}
 			/* eslint-enable no-constant-condition */
 		} catch (error: unknown) {
 			logger.error('Periodic chatter credit timer failed', error as Error);
+		} finally {
+			running = false;
 		}
 	};
 
@@ -192,11 +219,23 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
  * Additionally, the function handles specific chat messages for lurk messages,
  */
 export async function initializeChat(): Promise<void> {
+	if (!initialization) {
+		initialization = initializeClient().catch(error => {
+			initialization = undefined;
+			throw error;
+		});
+	}
+	return initialization;
+}
+
+let initialization: Promise<void> | undefined;
+
+async function initializeClient(): Promise<void> {
 	// Load commands
 	const chatClient = await getChatClient();
 	const commandsDir = path.join(__dirname, 'Commands');
 	const commands: Record<string, Command> = {};
-	await loadCommands(commandsDir, commands);
+	await loadCommands(commandsDir, commands, chatClient);
 	const userApiClient = await getUserApi();
 	const TWITCH_ACTIVITY_ID = TwitchActivityWebhookID;
 	const TWITCH_ACTIVITY_TOKEN = TwitchActivityWebhookToken;
@@ -218,6 +257,21 @@ export async function initializeChat(): Promise<void> {
 	};
 
 	// Handle commands
+	const editorCache = new Map<string, { expires: number; ids: Promise<Set<string>> }>();
+	async function getEditors(channelId: string) {
+		const cached = editorCache.get(channelId);
+		if (cached && cached.expires > Date.now()) return cached.ids;
+		const ids = userApiClient.channels.getChannelEditors(channelId)
+			.then(rows => new Set(rows.map(editor => editor.userId)))
+			.catch(error => {
+				editorCache.delete(channelId);
+				logger.warn('Could not load Twitch editors', error);
+				return new Set<string>();
+			});
+		editorCache.set(channelId, { expires: Date.now() + 60_000, ids });
+		return ids;
+	}
+
 	const commandCooldowns: Map<string, Map<string, number>> = new Map();
 	const commandHandler = async (channel: string, user: string, text: string, msg: ChatMessage) => {
 
@@ -253,11 +307,11 @@ export async function initializeChat(): Promise<void> {
 			const amazon = 'https://www.amazon.ca/hz/wishlist/ls/354MPD0EKWXZN?ref_=wl_share';
 			setTimeout(async () => { await chatClient.say(channel, `check out the Wish List here if you would like to help out the stream ${amazon}`); }, 1800000);
 		}
-		if (text.includes('Want to become famous?')) {
+		if (text.includes('Want to become famous?') && msg.channelId) {
 
 			// Check if user is staff (moderator, broadcaster, or editor)
 			const isStaff = msg.userInfo.isMod || msg.userInfo.isBroadcaster ||
-				(await userApiClient.channels.getChannelEditors(broadcasterInfo[0].id as UserIdResolvable)).some(editor => editor.userId === msg.userInfo.userId);
+				(await userApiClient.channels.getChannelEditors(msg.channelId)).some(editor => editor.userId === msg.userInfo.userId);
 
 			// Don't ban staff members
 			if (isStaff) return;
@@ -279,11 +333,11 @@ export async function initializeChat(): Promise<void> {
 			try {
 				// Perform moderation actions:
 				// - Delete user's message
-				await userApiClient.moderation.deleteChatMessages(broadcasterInfo[0].id as UserIdResolvable, msg.id);
+				await userApiClient.moderation.deleteChatMessages(msg.channelId, msg.id);
 				// - Sleep for 1 second (optional delay)
 				await sleep(1000);
 				// - Ban user
-				await userApiClient.moderation.banUser(broadcasterInfo[0].id as UserIdResolvable, {
+				await userApiClient.moderation.banUser(msg.channelId, {
 					user: msg.userInfo.userId,
 					reason: 'Promoting selling followers (violates Twitch TOS)',
 				});
@@ -306,61 +360,54 @@ export async function initializeChat(): Promise<void> {
 			const { args, commandName } = parseCommandText(text);
 			if (commandName === undefined) return;
 			const command = commands[commandName] || Object.values(commands).find(cmd => cmd.aliases?.includes(commandName));
-			// logger.debug(`[chat:command] Found command? ${command ? 'yes' : 'no'}`);
-			// const moderatorsResponse = await userApiClient.moderation.getModerators(broadcasterInfo[0].id as UserIdResolvable);
-			// const moderatorsData = moderatorsResponse.data; // Access the moderator data
-
+			if (!command) return;
 			const isModerator = msg.userInfo.isMod;
 			const isBroadcaster = msg.userInfo.isBroadcaster;
-			const channelEditor = await userApiClient.channels.getChannelEditors(broadcasterInfo[0].id as UserIdResolvable);
-			// getChannelEditors returns an array of editor objects; use `some` to compute a boolean
-			const isEditor = Array.isArray(channelEditor) ? channelEditor.some(editor => editor.userId === msg.userInfo.userId) : false;
-			// staff check not currently used here
+			const isEditor = !!(command.moderator && !isModerator && !isBroadcaster && msg.channelId &&
+				(await getEditors(msg.channelId)).has(msg.userInfo.userId));
 
-			if (command) {
-				if (process.env.ENVIRONMENT === 'debug') { logger.info(command); }
-				try {
-					const currentTimestamp = Date.now();
+			if (process.env.ENVIRONMENT === 'debug') { logger.info(command); }
+			try {
+				const currentTimestamp = Date.now();
 
-					// Get the user's cooldown map for commands
-					let userCooldowns = commandCooldowns.get(user);
-					if (!userCooldowns) {
-						userCooldowns = new Map<string, number>();
-						commandCooldowns.set(user, userCooldowns);
-					}
-
-					// Cooldown check
-					const lastExecuted = userCooldowns.get(commandName);
-					const remaining = getCooldownRemaining(lastExecuted, command.cooldown || 0, currentTimestamp);
-					if (remaining > 0) {
-						return chatClient.say(channel, `@${user}, this command is on cooldown. Please wait ${remaining} seconds.`);
-					}
-
-					// Permission checks
-					const editorFlag = isEditor; // computed earlier
-					// temporary staff check removed to avoid unused variable
-					const permission = checkCommandPermission(command, isModerator, isBroadcaster, editorFlag, msg.channelId);
-					if (!permission.allowed) {
-						if (permission.reason === 'devOnly') {
-							return chatClient.say(channel, 'This command is a devOnly command and can only be used in canadiendragon\'s Channel, https://twitch.tv/canadiendragon');
-						}
-						// default to moderator-only messaging
-						return chatClient.say(channel, `@${user}, you do not have permission to use this command.`);
-					}
-
-					// Execute the command (await in case command returns a promise)
-					userCooldowns.set(commandName, currentTimestamp);
-					await command.execute(channel, user, args, text, msg);
-				} catch (error: unknown) {
-					// Safely log error
-					if (error instanceof Error) logger.error(error.message);
-					else logger.error(String(error));
+				// Get the user's cooldown map for commands
+				let userCooldowns = commandCooldowns.get(user);
+				if (!userCooldowns) {
+					userCooldowns = new Map<string, number>();
+					commandCooldowns.set(user, userCooldowns);
 				}
-			} else {
-				if (text.includes('!join') || text.includes('!pokecatch') || text.includes('!pokestart')) return;
-				if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
-					await chatClient.say(channel, 'Command not recognized, please try again');
+
+				// Cooldown check
+				const lastExecuted = userCooldowns.get(commandName);
+				const remaining = getCooldownRemaining(lastExecuted, command.cooldown || 0, currentTimestamp);
+				if (remaining > 0) {
+					return chatClient.say(channel, `@${user}, this command is on cooldown. Please wait ${remaining} seconds.`);
 				}
+
+				// Permission checks
+				const editorFlag = isEditor; // computed earlier
+				// temporary staff check removed to avoid unused variable
+				const permission = checkCommandPermission(command, isModerator, isBroadcaster, editorFlag, msg.channelId);
+				if (!permission.allowed) {
+					if (permission.reason === 'devOnly') {
+						return chatClient.say(channel, 'This command is a devOnly command and can only be used in canadiendragon\'s Channel, https://twitch.tv/canadiendragon');
+					}
+					// default to moderator-only messaging
+					return chatClient.say(channel, `@${user}, you do not have permission to use this command.`);
+				}
+
+				// Execute the command (await in case command returns a promise)
+				userCooldowns.set(commandName, currentTimestamp);
+				await command.execute(channel, user, args, text, msg);
+			} catch (error: unknown) {
+				// Safely log error
+				if (error instanceof Error) logger.error(error.message);
+				else logger.error(String(error));
+			}
+		} else {
+			if (text.includes('!join') || text.includes('!pokecatch') || text.includes('!pokestart')) return;
+			if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
+				await chatClient.say(channel, 'Command not recognized, please try again');
 			}
 		}
 
@@ -448,259 +495,131 @@ let socialIntervalId: NodeJS.Timeout | null = null;
  * specified in the database.
  * @returns {Promise<ChatClient>} The ChatClient instance.
  */
+let opening: Promise<ChatClient> | undefined;
+
 export async function getChatClient(): Promise<ChatClient> {
-	const userApiClient = await getUserApi();
-	if (!chatClientInstance) {
-		// Use the chat-specific token manager so IRC connects using the bot account.
-		const authProvider = await getChatAuthProvider();
+	if (chatClientInstance) return chatClientInstance;
+	if (!opening) opening = openChatClient().finally(() => { opening = undefined; });
+	return opening;
+}
 
-		// Fetch usernames from the database
-		const usernames = await getUsernamesFromDatabase();
-
-		chatClientInstance = new TwitchChatClient(authProvider, []);
-
-		chatClientInstance.onJoin(async (channel: string, user: string) => {
-			try {
-				if (!broadcasterInfo[0]) {
-					logger.warn(`onJoin fired for ${user} in ${channel} before broadcasterInfo was initialized — skipping`);
-					return;
-				}
-				if (process.env.Environment === 'dev' || process.env.Environment === 'debug') {
-					logger.info(`${user} has joined ${channel}'s channel`);
-				}
-
-				// Check if the channel is currently streaming
-				const stream = await userApiClient.streams.getStreamByUserId(broadcasterInfo[0].id as UserIdResolvable);
-				if (stream === null) return; // Exit if the channel is not live
-
-				// Fetch user ID by their username
-				const userId = await userApiClient.users.getUserByName(user as UserNameResolvable);
-				if (!userId) {
-					throw new Error(`User ID for ${user} not found`);
-				}
-
-				// Fetch existing watch times from the database for all channels
-				const userRecords = await UserModel.find({ id: userId.id });
-				const existingWatchTimesMap = new Map<string, number>(); // Map to store watch times by channelId
-				userRecords.forEach(record => {
-					existingWatchTimesMap.set(record.channelId, record.watchTime || 0);
-				});
-
-				// Initialize or update watch time tracking for the current channel
-				const channelInfo = await userApiClient.channels.getChannelInfoById(broadcasterInfo[0].id as UserIdResolvable);
-				if (!channelInfo || channelInfo.id === undefined) return;
-
-				const channelId = channelInfo.id as string;
-				if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
-					logger.info(`User ${user} joined channel ${channel} (${channelId})`);
-				}
-
-				// Initialize the map with existing watch time and start an interval to update it
-				const intervalId = setInterval(async () => {
-					const viewer = viewerWatchTimes.get(user);
-					if (viewer) {
-						const watchTime = Date.now() - viewer.joinedAt;
-						const totalWatchTime = viewer.watchTime + watchTime;
-						viewer.joinedAt = Date.now();
-						viewer.watchTime = totalWatchTime;
-
-						try {
-							// Update or create user record in the database for the current channel
-							const filter: Partial<IUser> = { id: userId.id, channelId };
-							const update = { $set: { watchTime: totalWatchTime } };
-							const options = { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true };
-
-							await UserModel.findOneAndUpdate(filter, update, options);
-
-							// if (updatedUser) {
-							// 	if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
-							// 		logger.debug(`Updated watch time for user ${user} on channel ${channelId}: Watchtime: ${totalWatchTime}`);
-							// 	}
-							// } else {
-							// 	if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
-							// 		logger.debug(`New user record created for user ${user} on channel ${channelId}: Watchtime: ${totalWatchTime}`);
-							// 	}
-							// }
-						} catch (error: unknown) {
-							if (error instanceof Error) {
-								if (error.message.includes('11000')) {
-									logger.error(`Duplicate key error for id ${userId.id}`);
-									// Handle the duplicate key error appropriately
-								} else {
-									logger.error('Error updating watch time:', error);
-								}
-							}
-						}
-					}
-				}, UPDATE_INTERVAL);
-
-				// Clear any existing interval for this user to avoid leaking timers
-				const previous = viewerWatchTimes.get(user);
-				if (previous && previous.intervalId) {
-					try { clearInterval(previous.intervalId); } catch (e) { logger.debug('clearInterval failed for previous user interval', e); }
-				}
-
-				// Store viewer's data in the map
-				viewerWatchTimes.set(user, { joinedAt: Date.now(), watchTime: existingWatchTimesMap.get(channelId) || 0, intervalId });
-
-				// Ensure bot is a moderator in the channel if required
-				if (chatClientInstance && chatClientInstance.isConnected && broadcasterInfo && broadcasterInfo[0].id) {
-					const isMod = await userApiClient.moderation.checkUserMod(broadcasterInfo[0].id as UserIdResolvable, openDevBotID as UserIdResolvable);
-					if (!isMod) {
-						await chatClientInstance.say(channel, 'Hello, I\'m now connected to your chat, don\'t forget to make me a mod', {}, { limitReachedBehavior: 'enqueue' });
-						await sleep(1000);
-						await chatClientInstance.action(channel, '/mod opendevbot');
-					}
-				} else {
-					logger.info('The chatClient is not connected or broadcasterInfo is undefined');
-				}
-			} catch (error: unknown) {
-				if (error instanceof Error) {
-					logger.error('Error handling onJoin event:', error);
-				}
-			}
+async function openChatClient(): Promise<ChatClient> {
+	const api = await getUserApi();
+	const auth = await getChatAuthProvider();
+	const usernames = await getUsernamesFromDatabase();
+	const client = new TwitchChatClient(auth, []);
+	const moderatorChecks = new Set<string>();
+	const streams = new Map<string, Promise<boolean>>();
+	function isLive(id: string) {
+		const cached = streams.get(id);
+		if (cached) return cached;
+		const status = api.streams.getStreamByUserId(id).then(stream => !!stream).catch(error => {
+			logger.warn('Watch time paused after stream lookup failure', error);
+			return false;
 		});
-
-		chatClientInstance.onPart(async (channel: string, user: string) => {
-			if (process.env.Environment === 'dev' || process.env.Environment === 'debug') {
-				logger.info(`${user} has left ${channel}'s channel`);
-			}
-
-			const viewer = viewerWatchTimes.get(user);
-
-			if (viewer) {
-				clearInterval(viewer.intervalId); // Clear the interval to stop periodic updates
-				const watchTime = Date.now() - viewer.joinedAt;
-				const totalWatchTime = viewer.watchTime + watchTime;
-				viewerWatchTimes.delete(user); // Remove user from the map once their watch time is updated
-
-				try {
-					const streamerChannel = await userApiClient.channels.getChannelInfoById(broadcasterInfo[0].id as UserIdResolvable);
-					const userId = await userApiClient.users.getUserByName(user as UserNameResolvable);
-					if (!userId) {
-						throw new Error(`User ID for ${user} not found`);
-					}
-
-					const channelId = streamerChannel?.id;
-
-					const userRecord = await UserModel.findOne({ id: userId.id, channelId });
-					if (userRecord) {
-						userRecord.watchTime = totalWatchTime;
-						if (channelId) {
-							userRecord.channelId = channelId;
-						}
-						await userRecord.save();
-						// logger.debug('Updated User Record: ', userRecord);
-					} else {
-						const newUser = new UserModel({ id: userId.id, username: user, channelId, watchTime: totalWatchTime, roles: 'User' });
-						await newUser.save();
-						// logger.debug('New User Data Created: ', newUser);
-					}
-				} catch (error: unknown) {
-					if (error instanceof Error) {
-						logger.error('Error updating watch time:', error);
-					}
-				}
-			}
-		});
-
-		// Connect the chat client
-		chatClientInstance.connect();
-
-		// Ensure we never track the bot's own channel in the joinedChannels cache.
-		try {
-			joinedChannels.delete('opendevbot');
-			joinedChannels.delete(String(openDevBotID));
-		} catch (e) { logger.debug('joinedChannels.delete failed', e); }
-
-		// capture a stable reference for use in timers/closures so TypeScript
-		// can narrow the value and we avoid "possibly undefined" errors
-		const clientRef = chatClientInstance;
-
-		for (const username of usernames) {
-			if (username.toLowerCase() === 'opendevbot') {
-				continue;
-			}
-			const normalizedUsername = username.trim().replace(/^#/, '').toLowerCase();
-			joinedChannels.add(normalizedUsername);
-			setTimeout(() => {
-				if (!clientRef || !joinedChannels.has(normalizedUsername)) return;
-				void (clientRef.join(username) as Promise<unknown>).catch((e) => {
-					joinedChannels.delete(normalizedUsername);
-					logger.debug('clientRef.join failed', e);
-				});
-				if (process.env.ENVIRONMENT === 'dev') {
-					logger.info(`Joined channel: ${username}`);
-				} else { return; }
-			}, 2000);
-			if (clientRef) clientRef.reconnect();
-		}
-		logger.info('ChatClient instance initialized and connected.');
+		streams.set(id, status);
+		return status;
 	}
 
-	// Periodic check to ensure watch times are saved regularly
-	periodicSaveIntervalId = setInterval(async () => {
-		for (const [user, viewer] of viewerWatchTimes) {
-			const watchTime = Date.now() - viewer.joinedAt;
-			const totalWatchTime = viewer.watchTime + watchTime;
-			viewer.joinedAt = Date.now();
-			viewer.watchTime = totalWatchTime;
-
-			try {
-				const userId = await userApiClient.users.getUserByName(user as UserNameResolvable);
-				if (!userId) {
-					throw new Error(`User ID for ${user} not found`);
-				}
-
-				// Fetch the channel info for the specific broadcaster ID
-				const broadcasterId = broadcasterInfo[0].id as UserIdResolvable; // Assuming you want the first broadcaster in the array
-				const streamerChannel = await userApiClient.channels.getChannelInfoById(broadcasterId);
-
-				if (!streamerChannel || !streamerChannel.id) {
-					logger.error(`Streamer channel not found for user ${user}`);
-					continue;
-				}
-
-				const channelId = streamerChannel.id;
-				// logger.debug('Broadcaster Channel ID: ', channelId);
-
-				// Update or create user record in the database for the current channel
-				const userRecord = await UserModel.findOne({ id: userId.id, channelId });
-				// logger.debug('ExistingUser:', userRecord);
-				if (userRecord) {
-					userRecord.watchTime = totalWatchTime;
-					await userRecord.save();
-					// logger.debug('Updated User Record: ', userRecord);
-				} else {
-					const newUser = new UserModel({ id: userId.id, username: user, channelId, watchTime: totalWatchTime, roles: 'User' });
-					await newUser.save();
-					// logger.debug('New User Data Created: ', newUser);
-				}
-			} catch (error: unknown) {
-				if (error instanceof Error) {
-					logger.error('Error updating watch time:', error);
-				}
+	client.onJoin(async (channel, user) => {
+		const broadcaster = broadcasterInfo.find(info => channelKey(info.name) === channelKey(channel));
+		if (!broadcaster || client !== chatClientInstance) return;
+		const channelId = broadcaster.id;
+		if (user.toLowerCase() === 'opendevbot') {
+			if (moderatorChecks.has(channelId)) return;
+			moderatorChecks.add(channelId);
+			if (!await api.moderation.checkUserMod(channelId, openDevBotID) && client === chatClientInstance && client.isConnected) {
+				await client.say(channel, 'OpenDevBot is connected. Please make me a moderator to enable moderation commands.');
 			}
+			return;
 		}
-	}, PERIODIC_SAVE_INTERVAL);
+		const key = viewerKey(channel, user);
+		if (viewerWatchTimes.has(key)) return;
+		const viewer: Viewer = { channelId, login: user, since: Date.now(), live: false };
+		viewerWatchTimes.set(key, viewer);
+		try {
+			const [live, account] = await Promise.all([isLive(channelId), api.users.getUserByName(user)]);
+			if (viewerWatchTimes.get(key) !== viewer) return;
+			if (!account) { viewerWatchTimes.delete(key); return; }
+			viewer.id = account.id;
+			viewer.live = live;
+		} catch (error) {
+			if (viewerWatchTimes.get(key) === viewer) viewerWatchTimes.delete(key);
+			logger.warn('Unable to track Twitch viewer', error);
+		}
+	});
 
-	return chatClientInstance;
+	client.onPart(async (channel, user) => {
+		if (client !== chatClientInstance) return;
+		const key = viewerKey(channel, user);
+		const viewer = viewerWatchTimes.get(key);
+		if (!viewer) return;
+		viewerWatchTimes.delete(key);
+		await saveViewer(viewer, Date.now());
+	});
+
+	client.onDisconnect?.(() => {
+		if (client !== chatClientInstance) return;
+		viewerWatchTimes.clear();
+		streams.clear();
+		moderatorChecks.clear();
+	});
+
+	let saving = false;
+	async function saveWatchTimes() {
+		if (saving || client !== chatClientInstance) return;
+		saving = true;
+		streams.clear();
+		const now = Date.now();
+		try {
+			for (const [key, viewer] of [...viewerWatchTimes]) {
+				const live = await isLive(viewer.channelId);
+				if (viewerWatchTimes.get(key) !== viewer) continue;
+				if (live && viewer.live) await saveViewer(viewer, now);
+				viewer.live = live;
+				viewer.since = now;
+			}
+		} finally { saving = false; }
+	}
+
+	chatClientInstance = client;
+	client.connect();
+	periodicSaveIntervalId = setInterval(() => {
+		void saveWatchTimes().catch(error => logger.error('Watch time update failed', error));
+	}, PERIODIC_SAVE_INTERVAL);
+	for (const username of usernames) {
+		const normalized = channelKey(username.trim());
+		if (!normalized || normalized === 'opendevbot' || normalized === String(openDevBotID)) continue;
+		joinedChannels.add(normalized);
+		const timer = setTimeout(() => {
+			joinTimers.delete(timer);
+			if (client !== chatClientInstance || !joinedChannels.has(normalized)) return;
+			void client.join(normalized).catch(error => {
+				joinedChannels.delete(normalized);
+				logger.warn('Twitch channel join failed', error);
+			});
+		}, 2000);
+		joinTimers.add(timer);
+	}
+	return client;
 }
+
 
 /**
  * Restart the chat subsystem: shutdown the existing client (if any), clear
  * module-level state, and recreate a fresh client. Useful for picking up
  * new tokens or updated channel list without restarting the process.
  */
-export async function restartChat(): Promise<void> {
+let restarting: Promise<void> | undefined;
+export function restartChat(): Promise<void> {
+	restarting ??= restartClient().finally(() => { restarting = undefined; });
+	return restarting;
+}
+
+async function restartClient(): Promise<void> {
 	try {
 		await shutdownChat();
-		// clear instance so getChatClient will create a new one
-		// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-		// @ts-ignore - assign undefined to allow recreation
-		chatClientInstance = undefined;
-		// warm up a new client
-		await getChatClient();
+		await initializeChat();
 		logger.info('Chat subsystem restarted');
 	} catch (e) {
 		logger.error('Failed to restart chat subsystem', e as Error);
@@ -720,6 +639,8 @@ export async function stopChat(): Promise<void> {
  */
 export async function shutdownChat(): Promise<void> {
 	try {
+		if (initialization || opening) await Promise.allSettled([initialization, opening]);
+		initialization = undefined;
 		if (socialTimeoutId) {
 			clearTimeout(socialTimeoutId);
 			socialTimeoutId = null;
@@ -738,16 +659,18 @@ export async function shutdownChat(): Promise<void> {
 			periodicChatterCreditTimerStarted = false;
 		}
 
-		// clear per-user watch time intervals
-		for (const [, viewer] of viewerWatchTimes) {
-			try { clearInterval(viewer.intervalId); } catch (e) { logger.debug('clearInterval failed during shutdown', e); }
-		}
+		for (const timer of joinTimers) clearTimeout(timer);
+		joinTimers.clear();
+		joinedChannels.clear();
+		periodicSocialTimerStarted = false;
+		const viewers = [...viewerWatchTimes.values()];
 		viewerWatchTimes.clear();
-		// periodicSocialTimerStarted = false;
-
-		if (chatClientInstance) {
+		const client = chatClientInstance;
+		chatClientInstance = undefined;
+		await Promise.allSettled(viewers.map(viewer => saveViewer(viewer, Date.now())));
+		if (client) {
 			try {
-				await chatClientInstance.disconnect();
+				await client.disconnect();
 			} catch (e) {
 				logger.error('Error disconnecting chat client during shutdown', e as Error);
 			}

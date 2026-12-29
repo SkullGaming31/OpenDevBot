@@ -10,6 +10,7 @@ type QueueItem = {
 	reject: (err?: unknown) => void;
 };
 
+const active = new Set<string>();
 const queues: Map<string, QueueItem[]> = new Map();
 const clients: Map<string, WebhookClient> = new Map();
 const processing: Map<string, boolean> = new Map();
@@ -94,7 +95,7 @@ async function processQueue(id: string, token: string) {
 				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
 				res = await client.send(item.payload as WebhookMessageCreateOptions);
 			}
-			item.resolve(res);
+			await item.resolve(res);
 			// reset failure streak on success
 			try { failureStreaks.set(id, 0); webhookFailureStreak.set({ webhookId: id }, 0); } catch (e) { /* ignore */ }
 			try { webhookAttempts.inc({ provider: 'discord', status: 'success' }); } catch (e) { /* ignore metrics errors */ }
@@ -113,7 +114,7 @@ async function processQueue(id: string, token: string) {
 					try { webhookFailureAlerts.inc({ webhookId: id }); } catch (e) { /* ignore */ }
 				}
 			} catch (e) { /* ignore metric errors */ }
-			item.reject(err);
+			await item.reject(err);
 		}
 		// Respect per-webhook rate limit
 		await new Promise((r) => setTimeout(r, DEFAULT_RATE_MS));
@@ -135,45 +136,35 @@ async function processPendingFromDB() {
 			return;
 		}
 
-		// Find pending items ordered by creation time
-		const pending = await WebhookQueueModel.find({ status: 'pending' }).sort({ createdAt: 1 }).limit(200).lean();
+		// Claim a consistent snapshot before yielding to other enqueues or admin retries.
+		const pending = WebhookQueueModel.find({ status: 'pending' }).sort({ createdAt: 1 }).execSync();
 		for (const doc of pending) {
-			if (doc.dryRun) continue;
-			// push into in-memory queue so callers waiting on promises in this process can be resolved
-			const key = `${doc.webhookId}:${doc.token}`;
-			if (!queues.has(key)) queues.set(key, []);
-			// convert payload to the shape discord.js expects (it's already plain JSON)
-			let q = queues.get(key);
-			if (!q) {
-				q = [];
-				queues.set(key, q);
-			}
-			// create a placeholder promise resolver that will update the DB entry when processed
-			new Promise((resolve, reject) => {
-				q.push({
-					payload: doc.payload as unknown as WebhookMessageCreateOptions | string,
-					resolve: async (res?: unknown) => {
-						try {
-							// remove the DB record after successful send to avoid clutter
-							await WebhookQueueModel.findByIdAndDelete(doc._id);
-						} catch (e) {
-							logger.debug('Failed to remove webhook DB record after send', String(e));
-						}
-						resolve(res);
-					},
-					reject: async (err?: unknown) => {
-						try {
-							await WebhookQueueModel.findByIdAndUpdate(doc._id, { $set: { status: 'failed', lastError: String(err), updatedAt: new Date() }, $inc: { attempts: 1 } });
-						} catch (e) {
-							logger.debug('Failed to mark webhook as failed in DB', String(e));
-						}
-						reject(err);
-					}
-				});
+			if (doc.dryRun || active.has(doc._id)) continue;
+			active.add(doc._id);
+			const key = keyFor(doc.webhookId, doc.token);
+			const queue = queues.get(key) ?? [];
+			queues.set(key, queue);
+			queue.push({
+				payload: doc.payload as WebhookMessageCreateOptions | string,
+				resolve: async () => {
+					try {
+						await WebhookQueueModel.findByIdAndDelete(doc._id);
+					} catch (error) {
+						logger.warn('Failed to remove delivered webhook', String(error));
+					} finally { active.delete(doc._id); }
+				},
+				reject: async error => {
+					try {
+						await WebhookQueueModel.findByIdAndUpdate(doc._id, {
+							$set: { status: 'failed', lastError: String(error), updatedAt: new Date() },
+							$inc: { attempts: 1 }
+						});
+					} catch (failure) {
+						logger.warn('Failed to record webhook failure', String(failure));
+					} finally { active.delete(doc._id); }
+				}
 			});
-			// immediately kick the queue processor for this webhook
 			void processQueue(doc.webhookId, doc.token);
-			// don't await promiseWrapper here; we just hydrate the in-memory queue
 		}
 	} catch (err) {
 		logger.debug('Error processing pending webhook DB items:', String(err));
@@ -229,7 +220,7 @@ export function enqueueWebhook(id: string, token: string, payload: string | Webh
 			try {
 				if (WebhookQueueModel) {
 					const payloadToStore = serialize(payload);
-					dbDoc = await WebhookQueueModel.create({
+					dbDoc = WebhookQueueModel.createSync({
 						webhookId: id,
 						token,
 						payload: payloadToStore,
@@ -244,6 +235,7 @@ export function enqueueWebhook(id: string, token: string, payload: string | Webh
 				dbDoc = null;
 			}
 
+			if (dbDoc) active.add(dbDoc._id);
 			q.push({
 				payload,
 				resolve: async (res?: unknown) => {
@@ -254,6 +246,7 @@ export function enqueueWebhook(id: string, token: string, payload: string | Webh
 							await WebhookQueueModel.findByIdAndDelete(dbDoc._id);
 						} catch (e) { logger.debug('Failed to remove webhook DB record after send', String(e)); }
 					}
+					if (dbDoc) active.delete(dbDoc._id);
 					resolve(res);
 				},
 				reject: async (err?: unknown) => {
@@ -263,6 +256,7 @@ export function enqueueWebhook(id: string, token: string, payload: string | Webh
 							await WebhookQueueModel.findByIdAndUpdate(dbDoc._id, { $set: { status: 'failed', lastError: String(err), updatedAt: new Date() }, $inc: { attempts: 1 } });
 						} catch (e) { logger.debug('Failed to mark webhook failed', String(e)); }
 					}
+					if (dbDoc) active.delete(dbDoc._id);
 					reject(err);
 				}
 			});
@@ -286,6 +280,7 @@ export function clearWebhookCache() {
 			}
 		}
 	}
+	active.clear();
 	clients.clear();
 	queues.clear();
 	processing.clear();

@@ -1,12 +1,15 @@
 const asar = require('@electron/asar');
 const path = require('node:path');
 
-const archive = path.join('release', 'win-unpacked', 'resources', 'app.asar');
+const archive = (require.main === module && process.argv[2]) || path.join('release', 'win-unpacked', 'resources', 'app.asar');
 const files = new Set(asar.listPackage(archive).map(file => file.split(path.sep).join('/')));
 for (const required of [
 	'/dist-electron/electron/main.js',
 	'/dist-electron/electron/preload.js',
 	'/dist-electron/src/Commands/Fun/hangman.js',
+	'/dist-electron/src/Commands/Fun/heist.js',
+	'/dist-electron/src/data/zones.json',
+	'/public/admin/quickButtons.js',
 	'/public/admin/dashboard.html',
 	'/public/admin/eventsubs.html',
 	'/public/admin/logs.html',
