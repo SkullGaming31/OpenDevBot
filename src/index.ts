@@ -146,7 +146,7 @@ export class OpenDevBot {
 
 			// Start the server with app.listen
 			const app = createApp();
-			app.listen(process.env.PORT || 3000, () => { logger.debug(`Server listening on http://localhost:${process.env.PORT || 3001}`); });
+			app.listen(process.env.PORT || 3000, () => { logger.debug(`Server listening on http://localhost:${process.env.PORT || 3000}`); });
 
 			// Set initial terminal title based on the terminal type
 			const terminalTitle = process.platform === 'win32' ? 'OpenDevBot[Twitch]' : 'Uptime: ';

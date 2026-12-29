@@ -2,6 +2,18 @@
 
 ## 0.9.3 - Unreleased
 
+- Route subscription replies to the event broadcaster's Twitch login. Use the broadcaster ID for warning acknowledgements and the primary configured channel for shared promotions and timed social messages.
+- Focus the existing Control Room on a second launch and exit before a duplicate process can compete for the Chromium cache or the bot API.
+- Extract the Quick Buttons view, document its controls, and prevent overlapping sends. See the [live stream reliability report](docs/live-stream-reliability.md) for reproduction steps.
+- Pace Twitch chat replies during bursts, recover from stalled connections and writes, and discard pending sends on disconnect.
+- Suppress duplicate Twitch EventSub notification IDs across socket migrations.
+- Show UTF-8 byte counts in Quick Buttons and enforce the 450-byte chat limit before saving or sending.
+
+- Commit bank and wallet moves with their audit entries in one SQLite transaction.
+- Consolidate legacy login balances on account lookup when a single Twitch ID matches. Conflicting IDs stay separate. Back up the SQLite database before upgrading.
+- Settle accepted duels from the loser's bank. Both players need the wager in their banks, and declined challenges cost nothing.
+- Require the revision from GET /api/v1/admin/quick-buttons on saves and sends. Refresh after a conflict and check the saved message before retrying.
+- Limit automatic Electron admin retries to GET and HEAD requests. Check chat before manually retrying a send after a connection failure.
 - Replace Twurple with an application-owned Twitch integration for OAuth/token refresh, Helix API requests, IRC chat, and EventSub WebSockets.
 - Add persistent EventSub WebSocket session management, subscription reconciliation, lifecycle cleanup, and retry handling.
 - Match EventSub redemption notifications when Twitch includes an empty optional reward filter, and grant the `Check In` reward once per redemption.

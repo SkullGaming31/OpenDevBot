@@ -62,6 +62,12 @@ describe('Electron admin proxy retries', () => {
 		expect(mockFetch).toHaveBeenCalledTimes(2);
 	});
 
+	it.each(['POST', 'PUT', 'DELETE'])('never replays %s after a lost response', async method => {
+		mockFetch.mockRejectedValue(new Error('lost response'));
+		await expect(mockHandlers.get('admin:fetch')!({}, '/test', method)).rejects.toThrow('lost response');
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+	});
+
 	it('retries network failures twice and propagates the final error', async () => {
 		const failure = new Error('synthetic network failure');
 		mockFetch.mockRejectedValue(failure);

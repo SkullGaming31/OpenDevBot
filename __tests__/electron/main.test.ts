@@ -8,7 +8,11 @@ const mockStopRetryWorker = jest.fn().mockResolvedValue(undefined);
 const mockShutdownEventSub = jest.fn().mockResolvedValue(undefined);
 const mockShutdownChat = jest.fn().mockResolvedValue(undefined);
 const mockListen = jest.fn();
-const mockWindow = { loadFile: jest.fn(), on: jest.fn() };
+const mockLock = jest.fn(() => true);
+const mockWindow = {
+	loadFile: jest.fn(), on: jest.fn(), isDestroyed: () => false,
+	isMinimized: () => true, restore: jest.fn(), show: jest.fn(), focus: jest.fn(),
+};
 const appHandlers = new Map<string, (...args: unknown[]) => unknown>();
 const mockAppOn = jest.fn((event: string, handler: (...args: unknown[]) => unknown) => {
 	appHandlers.set(event, handler);
@@ -40,6 +44,9 @@ describe('Electron startup integration flags', () => {
 		jest.doMock('electron', () => ({
 			app: {
 				isPackaged: false,
+				requestSingleInstanceLock: mockLock,
+				commandLine: { appendSwitch: jest.fn() },
+				exit: mockAppQuit,
 				getPath: jest.fn(() => 'test-user-data'),
 				whenReady: () => Promise.resolve(),
 				on: mockAppOn,
@@ -83,6 +90,29 @@ describe('Electron startup integration flags', () => {
 			if (value === undefined) Reflect.deleteProperty(process.env, key);
 			else Reflect.set(process.env, key, value);
 		}
+	});
+
+	it('quits a duplicate before initializing any integrations or API', async () => {
+		mockLock.mockReturnValueOnce(false);
+		process.env.ENABLE_CHAT = process.env.ENABLE_EVENTSUB = 'true';
+		await import('../../electron/main');
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(mockAppQuit).toHaveBeenCalledTimes(1);
+		expect(mockWindow.loadFile).not.toHaveBeenCalled();
+		expect(mockListen).not.toHaveBeenCalled();
+		expect(mockChat).not.toHaveBeenCalled();
+		expect(mockEventSub).not.toHaveBeenCalled();
+	});
+
+	it('restores the primary window when launched again', async () => {
+		process.env.ENABLE_CHAT = process.env.ENABLE_EVENTSUB = 'false';
+		await import('../../electron/main');
+		await new Promise<void>(resolve => setImmediate(resolve));
+		appHandlers.get('second-instance')?.();
+		expect(mockWindow.restore).toHaveBeenCalledTimes(1);
+		expect(mockWindow.show).toHaveBeenCalledTimes(1);
+		expect(mockWindow.focus).toHaveBeenCalledTimes(1);
+		expect(mockListen).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([

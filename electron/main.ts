@@ -3,6 +3,13 @@ import { randomBytes } from 'node:crypto';
 import path from 'path';
 import { config } from 'dotenv';
 
+// Exit before loading bot modules or allowing Chromium to start a second cache.
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) {
+	app.commandLine.appendSwitch('disable-http-cache');
+	app.exit(0);
+}
+
 config({
 	path: app.isPackaged ? path.join(app.getPath('userData'), '.env') : path.join(__dirname, '..', '..', '.env'),
 	quiet: true,
@@ -151,7 +158,18 @@ function createMainWindow(): void {
 	mainWindow.on('closed', () => { mainWindow = null; });
 }
 
-app.whenReady().then(async () => {
+// Only the primary process may open SQLite, connect to Twitch or bind the API.
+if (primaryInstance) {
+	app.on('second-instance', () => {
+		if (!mainWindow || mainWindow.isDestroyed()) return;
+		if (mainWindow.isMinimized()) mainWindow.restore();
+		mainWindow.show();
+		mainWindow.focus();
+	});
+	void app.whenReady().then(startControlRoom);
+}
+
+async function startControlRoom(): Promise<void> {
 	const logsDirectory = path.join(app.getPath('userData'), 'logs');
 	const applicationLogPath = path.join(logsDirectory, 'opendevbot.log');
 	const errorLogPath = path.join(logsDirectory, 'opendevbot-errors.log');
@@ -203,7 +221,7 @@ app.whenReady().then(async () => {
 	app.on('activate', () => {
 		if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
 	});
-});
+}
 
 app.on('window-all-closed', () => {
 	if (process.platform !== 'darwin') app.quit();

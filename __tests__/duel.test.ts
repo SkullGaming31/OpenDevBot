@@ -3,11 +3,11 @@ jest.setTimeout(10000);
 describe('duel command (unit)', () => {
 	beforeEach(() => jest.resetModules());
 
-	test('debits challenger and transfers on win (auto-accept)', async () => {
+	test.each([true, false])('settles only accepted duels without charging the wallet (accepted=%s)', async accepted => {
 		// Prepare mocks before loading the duel module
 		jest.doMock('../src/chat', () => ({ getChatClient: jest.fn().mockResolvedValue({ say: jest.fn() }) }));
 		jest.doMock('../src/services/balanceAdapter', () => ({
-			getOrCreate: jest.fn().mockResolvedValue({ userId: 'opponent', balance: 100 }),
+			getOrCreate: jest.fn().mockResolvedValue({ userId: 'opponent', balance: { bank: 100, wallet: 0 } }),
 			debitWallet: jest.fn().mockResolvedValue(true),
 			transfer: jest.fn().mockResolvedValue({}),
 		}));
@@ -16,11 +16,12 @@ describe('duel command (unit)', () => {
 		jest.doMock('../src/util/util', () => ({
 			sleep: async (ms: number) => {
 				void ms;
-				// require the duel module and accept the pending duel for '@opponent' (the implementation keeps the @)
+				// require the duel module and accept the pending duel for '@opponent'
 				// eslint-disable-next-line @typescript-eslint/no-var-requires
 				const duelMod = require('../src/Commands/Fun/duel');
 				if (duelMod && typeof duelMod.acceptDuel === 'function') {
-					duelMod.acceptDuel('@opponent');
+					if (accepted) duelMod.acceptDuel('opponent');
+					else duelMod.declineDuel('opponent');
 				}
 				return Promise.resolve();
 			}
@@ -40,7 +41,7 @@ describe('duel command (unit)', () => {
 
 		await duelCommand.execute(channel, user, args, text, msg);
 
-		expect(balanceAdapter.debitWallet).toHaveBeenCalled();
-		expect(balanceAdapter.transfer).toHaveBeenCalled();
+		expect(balanceAdapter.debitWallet).not.toHaveBeenCalled();
+		expect(balanceAdapter.transfer).toHaveBeenCalledTimes(accepted ? 1 : 0);
 	});
 });

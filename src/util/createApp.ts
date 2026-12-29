@@ -1,3 +1,4 @@
+import { exceedsChatLimit } from '../twitch/chatLimits';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -582,6 +583,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			const { broadcasterInfo } = await import('./constants');
 			return res.json({
 				buttons: settings?.quickButtons ?? [],
+				revision: settings?.revision ?? 0,
 				channel: broadcasterInfo[0]?.name?.trim() || null,
 			});
 		} catch (e) {
@@ -606,17 +608,36 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || ids.has(id)) {
 					return res.status(400).json({ error: 'each button must have a unique valid ID' });
 				}
-				if (!name || name.length > 40 || !message || message.length > 500 || /[\r\n\0]/.test(message)) {
-					return res.status(400).json({ error: 'button names must be 1–40 characters and messages 1–500 characters on one line' });
+				if (!name || name.length > 40 || !message || /[\r\n\0]/.test(message)) {
+					return res.status(400).json({ error: 'button names must be 1–40 characters and messages 1–450 UTF-8 bytes on one line' });
 				}
 				ids.add(id);
 				buttons.push({ id, name, message });
 			}
 
 			const DashboardSettings = (await import('../database/models/dashboardSettings')).default;
-			const document = new DashboardSettings({ _id: 'quick-buttons', quickButtons: buttons });
-			await document.save();
-			return res.json({ ok: true, buttons });
+			const { withSqliteTransaction } = await import('../database/sqliteConnection');
+			const revision = withSqliteTransaction(() => {
+				const current = DashboardSettings.findById('quick-buttons').execSync();
+				if (req.body.revision !== (current?.revision ?? 0)) return null;
+				// The dashboard replaces the list. Allow unchanged legacy entries
+				// so operators can shorten multiple oversized messages one at a time.
+				for (const button of buttons) {
+					if (!exceedsChatLimit(button.message)) continue;
+					const prior = current?.quickButtons?.find(item => item.id === button.id);
+					if (prior?.message !== button.message || prior.name !== button.name) return 'oversized';
+				}
+				const next = (current?.revision ?? 0) + 1;
+				if (current) {
+					DashboardSettings.findByIdAndUpdate('quick-buttons', { $set: { quickButtons: buttons, revision: next } }).execSync();
+				} else {
+					DashboardSettings.createSync({ _id: 'quick-buttons', quickButtons: buttons, revision: next });
+				}
+				return next;
+			});
+			if (revision === 'oversized') return res.status(400).json({ error: 'Quick Button messages can use up to 450 UTF-8 bytes.' });
+			if (revision === null) return res.status(409).json({ conflict: true, error: 'Quick Buttons changed. Refresh before saving.' });
+			return res.json({ ok: true, buttons, revision });
 		} catch (e) {
 			logger.error('Failed to save quick buttons', e as Error);
 			return res.status(500).json({ error: 'failed to save quick buttons' });
@@ -629,8 +650,14 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			const buttonId = String(req.params.buttonId || '');
 			const DashboardSettings = (await import('../database/models/dashboardSettings')).default;
 			const settings = await DashboardSettings.findById('quick-buttons').lean();
+			if (req.body?.revision !== (settings?.revision ?? 0)) {
+				return res.status(409).json({ conflict: true, error: 'Quick Buttons changed. Refresh before sending.' });
+			}
 			const button = settings?.quickButtons?.find(item => item.id === buttonId);
 			if (!button) return res.status(404).json({ error: 'quick button not found' });
+			if (exceedsChatLimit(button.message)) {
+				return res.status(400).json({ error: 'Edit this Quick Button before sending. Messages can use up to 450 UTF-8 bytes.' });
+			}
 
 			const { broadcasterInfo } = await import('./constants');
 			const channel = broadcasterInfo[0]?.name?.trim().replace(/^#/, '').toLowerCase();

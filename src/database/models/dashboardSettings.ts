@@ -13,6 +13,7 @@ export interface IDashboardSettings {
 	economy?: {
 		currencyName: string;
 	};
+	revision?: number;
 	quickButtons?: Array<{ id: string; name: string; message: string }>;
 	createdAt?: Date;
 	updatedAt?: Date;

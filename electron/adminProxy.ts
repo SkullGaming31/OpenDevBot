@@ -23,7 +23,8 @@ export function registerAdminProxy(port: number, localAdminToken?: string): void
 	});
 
 	ipcMain.handle('admin:fetch', async (_event, path: string, method?: string, body?: string) => {
-		const maxAttempts = 3;
+		// A lost response may follow a committed write or a sent chat message.
+		const maxAttempts = ['GET', 'HEAD'].includes((method || 'GET').toUpperCase()) ? 3 : 1;
 		let attempt = 0;
 		const token = overrideAdminToken || process.env.ADMIN_API_TOKEN || localAdminToken || '';
 

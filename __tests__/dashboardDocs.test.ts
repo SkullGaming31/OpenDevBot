@@ -15,9 +15,17 @@ describe('dashboard documentation page', () => {
 		const html = fs.readFileSync(path.join(process.cwd(), 'public', 'admin', 'dashboard.html'), 'utf8');
 
 		expect(html).toContain("docsPage = ref('getting-started')");
-		for (const section of ['getting-started', 'commands', 'economy', 'dashboard', 'setup', 'troubleshooting']) {
+		for (const section of ['getting-started', 'commands', 'economy', 'dashboard', 'quick-buttons', 'setup', 'troubleshooting']) {
 			expect(html).toContain(`docsPage === '${section}'`);
 		}
+	});
+
+	it('documents how to create, send, edit, and delete Quick Buttons', () => {
+		const html = fs.readFileSync(path.join(process.cwd(), 'public', 'admin', 'dashboard.html'), 'utf8');
+
+		expect(html).toContain('Twitch chat must be enabled and connected.');
+		expect(html).toContain('Up to 50 buttons can be saved.');
+		expect(html).toContain('The button name is only a dashboard label; only the saved message is sent to chat.');
 	});
 
 	it('keeps the economy currency setting concise and documents its meaning in Docs', () => {

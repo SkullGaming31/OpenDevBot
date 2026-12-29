@@ -25,26 +25,21 @@ const transfer: Command = {
 	 * @param msg - The chat message object containing metadata and user information.
 	 */
 	execute: async (channel: string, user: string, args: string[], text: string, msg: ChatMessage) => {
-		void msg;
+		void text;
 		try {
 			const chatClient = await getChatClient();
-			const userAPIClient = await getUserApi();
-			const [_, recipient, amount] = text.split(' ');
-			const sender = user.toLowerCase();
-			const parsedAmount = parseInt(amount, 10);
-
-			const userSearch = userAPIClient.users.getUserByName(recipient.substring(1));
-			if (userSearch === undefined) return;
-
-			if (!args[0]) return chatClient.say(channel, `Usage: ${transfer.usage}`);
-			if (isNaN(parsedAmount)) return chatClient.say(channel, `@${user}, please specify a valid amount.`);
+			const recipient = args[0]?.replace(/^@/, '').toLowerCase();
+			const parsedAmount = Number(args[1]);
+			if (!recipient) return chatClient.say(channel, `Usage: ${transfer.usage}`);
+			if (!Number.isSafeInteger(parsedAmount)) return chatClient.say(channel, `@${user}, please specify a valid amount.`);
 			if (parsedAmount <= 0) return chatClient.say(channel, `@${user}, you can only transfer positive amounts.`);
 
-			// Use balanceAdapter.transfer which handles atomicity and mirroring
 			try {
-				await balanceAdapter.transfer(sender.toLowerCase(), recipient.replace(/^@/, '').toLowerCase(), parsedAmount);
+				const target = await (await getUserApi()).users.getUserByName(recipient);
+				if (!target?.id) return chatClient.say(channel, 'Recipient not found.');
+				await balanceAdapter.transfer(msg.userInfo.userId || user, target.id, parsedAmount, user, recipient);
 				const currencyName = await getEconomyCurrencyName();
-				await chatClient.say(channel, `@${user}, you have transferred ${parsedAmount} ${currencyName} to ${recipient.replace(/^@/, '')}.`);
+				await chatClient.say(channel, `@${user}, you have transferred ${parsedAmount} ${currencyName} to ${recipient}.`);
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
 				await chatClient.say(channel, `@${user}, transfer failed: ${message}`);

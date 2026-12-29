@@ -5,6 +5,7 @@ import TransactionLog from '../src/database/models/transactionLog';
 import { closeSqliteDatabase, getSqliteDatabase, openSqliteDatabase } from '../src/database/sqliteConnection';
 import {
 	buyItem,
+	moveBankFunds,
 	deposit,
 	EconomyError,
 	grantChannelPointsWalletReward,
@@ -31,6 +32,25 @@ describe('economyService', () => {
 
 	afterAll(() => {
 		closeSqliteDatabase();
+	});
+
+	test('bank moves conserve funds and reject overdrafts', async () => {
+		await BankAccount.create({ userId: '7', balance: { bank: 5, wallet: 10 } });
+		expect(moveBankFunds('7', 8, 'deposit').balance).toEqual({ bank: 13, wallet: 2 });
+		expect(() => moveBankFunds('7', 3, 'deposit')).toThrow('Insufficient');
+		expect(moveBankFunds('7', 13, 'withdraw').balance).toEqual({ bank: 0, wallet: 15 });
+		expect(() => moveBankFunds('7', 1, 'withdraw')).toThrow('Insufficient');
+		expect(await TransactionLog.countDocuments({})).toBe(2);
+	});
+
+	test.each(['deposit', 'withdraw'] as const)('rolls back %s when logging fails', async direction => {
+		const balance = { bank: 20, wallet: 10 };
+		await BankAccount.create({ userId: '7', balance });
+		const spy = jest.spyOn(TransactionLog, 'createSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+		try {
+			expect(() => moveBankFunds('7', 5, direction)).toThrow('disk full');
+			expect((await BankAccount.findOne({ userId: '7' }))?.balance).toEqual(balance);
+		} finally { spy.mockRestore(); }
 	});
 
 	test('getOrCreateAccount initializes and reuses the account', async () => {

@@ -24,6 +24,10 @@ import FollowMessage from './database/models/followMessages';
 import { broadcast } from './util/monitorBroadcaster';
 import { isIntegrationEnabled } from './util/integrationFlags';
 
+function subscriptionTier(tier: string): string {
+	return ({ '1000': '1', '2000': '2', '3000': '3' } as Record<string, string>)[tier] ?? 'Unknown';
+}
+
 const CHECK_IN_REWARD_TITLE = 'check in';
 const CHECK_IN_CURRENCY_AMOUNT = 150;
 
@@ -130,15 +134,13 @@ export async function initializeTwitchEventSub(): Promise<void> {
 					if (!transition.isCurrent()) return;
 					await sleep(2000);
 					if (!transition.isCurrent()) return;
-					if (info.id === '31124455') {
-						// send a simple offline notice to promote webhook when configured
-						await transition.run(() => enqueueWebhook(LIVE_ID, LIVE_TOKEN, { content: `@everyone ${displayName} is now live https://twitch.tv/${displayName}` }));
+					if (info.id === broadcasterInfo[0]?.id) {
+						// Only the configured primary broadcaster uses the shared promotion webhook.
+						await transition.run(() => enqueueWebhook(LIVE_ID, LIVE_TOKEN, { content: `@everyone ${displayName} is now live https://twitch.tv/${info.name}` }));
 						if (!transition.isCurrent()) return;
 						await sleep(2000);
 						if (!transition.isCurrent()) return;
-						if (info.name === 'canadiendragon') {
-							await transition.run(() => sendEventSubChatMessage(info.name, 'dont forget you can play some games aswell just use the !help command to see all the commands you can use in chat!'));
-						}
+						await transition.run(() => sendEventSubChatMessage(info.name, 'dont forget you can play some games aswell just use the !help command to see all the commands you can use in chat!'));
 					}
 				} catch (error) {
 					logger.error(error);
@@ -177,15 +179,13 @@ export async function initializeTwitchEventSub(): Promise<void> {
 					if (!transition.isCurrent()) return;
 					await sleep(2000);
 					if (!transition.isCurrent()) return;
-					if (info.id === '31124455') {
+					if (info.id === broadcasterInfo[0]?.id) {
 						// send a simple offline notice to promote webhook when configured
 						await transition.run(() => enqueueWebhook(LIVE_ID, LIVE_TOKEN, { content: `${displayName} has gone offline` }));
 						if (!transition.isCurrent()) return;
 						await sleep(2000);
 						if (!transition.isCurrent()) return;
-						if (info.name === 'canadiendragon') {
-							await transition.run(() => sendEventSubChatMessage(info.name, 'dont forget you can join the Discord Server too, https://discord.com/invite/UhQuaASkKR'));
-						}
+						await transition.run(() => sendEventSubChatMessage(info.name, 'dont forget you can join the Discord Server too, https://discord.com/invite/UhQuaASkKR'));
 					}
 				} catch (error) {
 					logger.error(error);
@@ -265,14 +265,13 @@ export async function initializeTwitchEventSub(): Promise<void> {
 		void eventSubListener.onChannelSubscriptionGift(
 			info.id as UserIdResolvable,
 			async (gift) => {
-				// logger.info(info.name, `${gift.gifterDisplayName} has just gifted ${gift.amount} ${gift.tier} subs to ${gift.broadcasterName}, they have given a total of ${gift.cumulativeAmount} Subs to the channel`);
 				const userInfo = await gift.getGifter();
 				if (userInfo === null) return;
 				const broadcasterInfoResult = await gift.getBroadcaster();
 				if (broadcasterInfoResult.broadcasterType === '') return;
 				await sendEventSubChatMessage(
-					userInfo.name,
-					`${gift.gifterDisplayName} has just gifted ${gift.amount} ${gift.tier} subs to ${gift.broadcasterName}, they have given a total of ${gift.cumulativeAmount} Subs to the channel`,
+					info.name,
+					`${gift.gifterDisplayName} gifted ${gift.amount} Tier ${subscriptionTier(gift.tier)} ${gift.amount === 1 ? 'sub' : 'subs'} to ${gift.broadcasterName}!${gift.cumulativeAmount ? ' Total gifted: ' + gift.cumulativeAmount : ''}`,
 				);
 
 				const giftedSubs = new EmbedBuilder()
@@ -295,7 +294,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 						},
 						{
 							name: 'Gifted Tier: ',
-							value: `${parseFloat(gift.tier)}`,
+							value: `${subscriptionTier(gift.tier)}`,
 							inline: true,
 						},
 					])
@@ -351,7 +350,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 					try { broadcast('eventsub:resub', { broadcaster: info.name, user: s.userDisplayName, months: s.cumulativeMonths }); } catch (e) { void e; }
 					// await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [resubEmbed] });
 					await sendEventSubChatMessage(
-						userInfo.name,
+						info.name,
 						`${s.userDisplayName} has resubbed to the channel for ${s.cumulativeMonths} Months, currently on a ${s.streakMonths} streak, ${s.messageText}`,
 					);
 				} catch (error) {
@@ -452,22 +451,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 				const userInfo = await s.getUser();
 				const broadcasterInfoResult = await s.getBroadcaster();
 				if (broadcasterInfoResult.broadcasterType === '') return;
-				let subTier;
-				switch (s.tier) {
-					case '1000':
-						subTier = '1';
-						break;
-					case '2000':
-						subTier = '2';
-						break;
-					case '3000':
-						subTier = '3';
-						break;
-					default:
-						subTier = 'Unknown';
-						break;
-				}
-				void subTier;
+				const subTier = subscriptionTier(s.tier);
 				const subEmbed = new EmbedBuilder()
 					.setTitle('Twitch Event[NEW SUB]')
 					.setAuthor({
@@ -475,7 +459,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 						iconURL: userInfo.profilePictureUrl,
 					})
 					.addFields([
-						{ name: 'Sub Tier ', value: s.tier },
+						{ name: 'Sub Tier ', value: subTier },
 						{ name: 'Gifted ', value: `${s.isGift}` },
 					])
 					.setURL(`https://twitch.tv/${userInfo.name.toLowerCase()}`)
@@ -483,8 +467,8 @@ export async function initializeTwitchEventSub(): Promise<void> {
 				void subEmbed;
 				try {
 					await sendEventSubChatMessage(
-						info.id,
-						`${s.userName} has Subscribed to the channel with a tier ${s.tier} Subscription`,
+						info.name,
+						`${s.userName} subscribed to the channel at Tier ${subTier}!`,
 					);
 					// await twitchActivity.send({ embeds: [subEmbed] });
 					try { broadcast('eventsub:subscription', { broadcaster: info.name, user: s.userName, tier: s.tier }); } catch (e) { void e; }
@@ -764,10 +748,8 @@ export async function initializeTwitchEventSub(): Promise<void> {
 			await sendEventSubChatMessage(userInfo.name, `Warning Event for ${userDisplayName}, Warning Reason: ${reasonDisplay}`);
 		});
 		void eventSubListener.onChannelWarningAcknowledge(info.id as UserIdResolvable, info.id as UserIdResolvable, async (ack) => {
-			const userInfo = await ack.getBroadcaster();
-			void userInfo;
 			logger.info(`Warning Acknowledged Event for ${ack.userDisplayName}`);
-			await userApiClient.whispers.sendWhisper(openDevBotID, '31124455' as UserIdResolvable, `Your warning has been acknowledged by ${ack.userDisplayName}`);
+			await userApiClient.whispers.sendWhisper(openDevBotID, info.id, `Your warning has been acknowledged by ${ack.userDisplayName}`);
 		});
 
 

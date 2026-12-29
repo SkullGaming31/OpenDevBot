@@ -46,7 +46,7 @@ describe('util/constants exports', () => {
 		const getChannelInfoById: any = jest.fn();
 		getChannelInfoById.mockResolvedValue({
 			delay: 0,
-			displayName: 'streamer',
+			displayName: 'Streamer Display',
 			gameId: '',
 			gameName: '',
 			id: '123',
@@ -72,6 +72,7 @@ describe('util/constants exports', () => {
 			expect(getChannelInfoById).toHaveBeenCalledWith('123');
 			expect(getChannelInfoById).toHaveBeenCalledTimes(4);
 			expect(constants.broadcasterInfo.map(user => user.id)).toEqual(['123']);
+			expect(constants.broadcasterInfo[0]).toMatchObject({ name: 'streamer', displayName: 'Streamer Display' });
 			expect(constants.moderatorIDs.map(user => user.id)).toEqual(['123']);
 			lean.mockResolvedValue([]);
 			await constants.initializeConstants();

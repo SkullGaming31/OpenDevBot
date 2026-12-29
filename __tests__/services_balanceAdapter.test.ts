@@ -3,6 +3,7 @@ import { jest } from '@jest/globals';
 describe('balanceAdapter', () => {
 	beforeEach(() => {
 		jest.resetModules();
+		jest.doMock('../src/services/accountIdentity', () => ({ resolveAccountId: (name: string, id?: string) => id || name }));
 		jest.clearAllMocks();
 	});
 

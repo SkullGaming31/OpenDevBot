@@ -34,6 +34,26 @@ function ensureBalanceObject(acct: { balance?: unknown }): void {
 	}
 }
 
+/** Commit both sides of a wallet/bank move and its audit entry together. */
+export function moveBankFunds(userId: string, amount: number, direction: 'deposit' | 'withdraw') {
+	assertPositiveAmount(amount);
+	const source = direction === 'deposit' ? 'wallet' : 'bank';
+	const delta = direction === 'deposit' ? amount : -amount;
+	return withSqliteTransaction(() => {
+		const account = BankAccount.findOneAndUpdate(
+			{ userId, ['balance.' + source]: { $gte: amount } },
+			{ $inc: { 'balance.bank': delta, 'balance.wallet': -delta } },
+			{ returnDocument: 'after' }
+		).execSync();
+		if (!account) throw new EconomyError('Insufficient ' + source + ' funds');
+		TransactionLog.createSync({
+			type: direction, amount, ...(direction === 'deposit' ? { to: userId } : { from: userId }),
+			meta: { source },
+		});
+		return account;
+	});
+}
+
 function depositSync(userId: string, amount: number, meta?: Record<string, unknown>) {
 	const acct = BankAccount.findOneAndUpdate(
 		{ userId },

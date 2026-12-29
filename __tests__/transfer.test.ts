@@ -1,12 +1,10 @@
 import balanceAdapter from '../src/services/balanceAdapter';
 import transferCommand from '../src/Commands/Fun/transfer';
-import { sleep } from '../src/util/util';
 
 jest.mock('../src/services/balanceAdapter');
 jest.mock('../src/chat', () => ({ getChatClient: jest.fn().mockResolvedValue({ say: jest.fn() }) }));
-jest.mock('../src/api/userApiClient', () => ({ getUserApi: jest.fn().mockResolvedValue({ users: { getUserByName: jest.fn().mockResolvedValue({}) } }) }));
+jest.mock('../src/api/userApiClient', () => ({ getUserApi: jest.fn().mockResolvedValue({ users: { getUserByName: jest.fn().mockResolvedValue({ id: '456' }) } }) }));
 
-sleep(10000);
 
 describe('transfer command (unit)', () => {
 	beforeEach(() => jest.clearAllMocks());
@@ -22,6 +20,6 @@ describe('transfer command (unit)', () => {
 
 		await transferCommand.execute(channel, user, args, text, msg);
 
-		expect(mockTransfer).toHaveBeenCalledWith('sender', 'recipient', 50);
+		expect(mockTransfer).toHaveBeenCalledWith('123', '456', 50, 'sender', 'recipient');
 	});
 });

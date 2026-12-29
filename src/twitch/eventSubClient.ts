@@ -137,6 +137,8 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 	private keepaliveTimeoutSeconds = 10;
 	private keepaliveTimer: NodeJS.Timeout | null = null;
 	private reconnectTimer: NodeJS.Timeout | null = null;
+	// Keep delivery IDs across socket migrations, bounded per authenticated user.
+	private readonly deliveries = new Map<string, number>();
 	private readonly registrations = new Map<string, Registration>();
 	private readonly pendingCreates = new Map<string, Promise<void>>();
 	private readonly knownSubscriptions = new Map<string, TwitchEventSubSubscription>();
@@ -341,6 +343,20 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 					});
 				}
 				return;
+			}
+			const id = message.metadata?.message_id;
+			if (id) {
+				const now = Date.now();
+				for (const [key, expires] of this.deliveries) {
+					if (expires > now) break;
+					this.deliveries.delete(key);
+				}
+				if (this.deliveries.has(id)) return;
+				if (this.deliveries.size >= 10_000) {
+					const oldest = this.deliveries.keys().next();
+					if (!oldest.done) this.deliveries.delete(oldest.value);
+				}
+				this.deliveries.set(id, now + 10 * 60_000);
 			}
 			const wrapped = this.wrapEvent(subscription.type, event);
 			for (const handler of registration.handlers) await this.invoke(() => handler(wrapped));

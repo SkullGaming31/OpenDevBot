@@ -58,7 +58,7 @@ export async function initializeConstants() {
 				delay: helixBroadcaster.delay,
 				displayName: helixBroadcaster.displayName,
 				id: helixBroadcaster.id,
-				name: helixBroadcaster.displayName,
+				name: helixBroadcaster.name || userToken.login || helixBroadcaster.displayName,
 				gameId: helixBroadcaster.gameId,
 				gameName: helixBroadcaster.gameName,
 				language: helixBroadcaster.language,

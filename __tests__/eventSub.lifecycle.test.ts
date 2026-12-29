@@ -76,7 +76,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 							return (...args: any[]) => {
 								handlers[property] = args[args.length - 1];
 								target.callbacks[property] = args[args.length - 1];
-								if (property === 'onStreamOnline' || property === 'onStreamOffline') {
+								if (args.length > 1) {
 									target.callbacks[`${property}:${args[0]}`] = args[args.length - 1];
 								}
 							};
@@ -662,6 +662,31 @@ describe('EventSub listener lifecycle and handlers', () => {
 		await handlers.onChannelFollow(event);
 		expect(chatClient.say).toHaveBeenCalledTimes(2);
 		expect(enqueueWebhook).toHaveBeenCalledTimes(3);
+	});
+
+	test.each(['onChannelSubscription', 'onChannelSubscriptionGift', 'onChannelSubscriptionMessage'])(
+		'%s sends only to the broadcaster login', async handler => {
+			const { initializeTwitchEventSub } = await loadModule([{ id: '1234', name: 'streamer' }, { id: '5678', name: 'other' }]);
+			await initializeTwitchEventSub();
+			const viewer = async () => ({ name: 'viewer', displayName: 'Viewer', profilePictureUrl: 'https://example.com/user.png' });
+			const event = {
+				getUser: viewer, getGifter: viewer, getBroadcaster: async () => ({ broadcasterType: 'affiliate' }),
+				userName: 'viewer', userDisplayName: 'Viewer', gifterDisplayName: 'Viewer', broadcasterName: 'streamer',
+				broadcasterDisplayName: 'Streamer', amount: 1, tier: '1000', cumulativeMonths: 3, streakMonths: 2, messageText: 'hello',
+			};
+			const callbacks = listenerInstances[0].callbacks;
+			await callbacks[handler + ':5678']({ ...event, broadcasterName: 'other' });
+			await callbacks[handler + ':1234'](event);
+			expect(chatClient.say.mock.calls.map(([channel]: string[]) => channel)).toEqual(['other', 'streamer']);
+		},
+	);
+
+	test('warning acknowledgement goes to the matching broadcaster ID', async () => {
+		const { initializeTwitchEventSub } = await loadModule([{ id: '1234', name: 'first' }, { id: '5678', name: 'second' }]);
+		apiClient.whispers = { sendWhisper: jest.fn() };
+		await initializeTwitchEventSub();
+		await listenerInstances[0].callbacks['onChannelWarningAcknowledge:5678']({ userDisplayName: 'Viewer' });
+		expect(apiClient.whispers.sendWhisper).toHaveBeenCalledWith('659523613', '5678', expect.any(String));
 	});
 
 	test('follow handler uses built-in welcome messages when no configured messages exist', async () => {

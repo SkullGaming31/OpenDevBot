@@ -349,10 +349,8 @@ export async function initializeChat(): Promise<void> {
 					}
 
 					// Execute the command (await in case command returns a promise)
-					command.execute(channel, user, args, text, msg);
-
-					// Update the last executed timestamp of the command
 					userCooldowns.set(commandName, currentTimestamp);
+					await command.execute(channel, user, args, text, msg);
 				} catch (error: unknown) {
 					// Safely log error
 					if (error instanceof Error) logger.error(error.message);
@@ -380,13 +378,14 @@ export async function initializeChat(): Promise<void> {
 		if (!periodicSocialTimerStarted) {
 			periodicSocialTimerStarted = true;
 			const SOCIAL_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes in milliseconds
-			const socialChannel = 'canadiendragon';
 			const sendSocial = async () => {
 				try {
-					const streamer = await userApiClient.streams.getStreamByUserId('31124455' as UserIdResolvable);
+					const broadcaster = broadcasterInfo[0];
+					if (!broadcaster?.id || !broadcaster.name) return;
+					const streamer = await userApiClient.streams.getStreamByUserId(broadcaster.id);
 					if (streamer !== null) {
 						const message = timerMessages[randomInt(timerMessages.length)];
-						await chatClient.say(socialChannel, message);
+						await chatClient.say(broadcaster.name, message);
 					}
 				} catch (err) {
 					logger.error('Periodic social message failed', err as Error);

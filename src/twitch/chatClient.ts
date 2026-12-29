@@ -1,3 +1,4 @@
+import { exceedsChatLimit } from './chatLimits';
 import tls, { TLSSocket } from 'node:tls';
 import { TwitchTokenManager } from './auth';
 import type { ChatMessage } from './types';
@@ -53,6 +54,8 @@ export class TwitchChatClient {
 	private stopped = false;
 	private retryCount = 0;
 	private reconnectTimer: NodeJS.Timeout | null = null;
+	private welcomeTimer: NodeJS.Timeout | null = null;
+	private inFlight: QueuedLine | null = null;
 	private sendTimer: NodeJS.Timeout | null = null;
 	private readonly channels = new Set<string>();
 	private readonly queue: QueuedLine[] = [];
@@ -84,6 +87,12 @@ export class TwitchChatClient {
 		this.connecting = true;
 		const socket = tls.connect({ host: 'irc.chat.twitch.tv', port: 6697, servername: 'irc.chat.twitch.tv' });
 		this.socket = socket;
+		this.buffer = '';
+		this.welcomeTimer = setTimeout(() => {
+			if (this.socket !== socket || this.connected) return;
+			logger.warn('Twitch IRC welcome timed out');
+			socket.destroy();
+		}, 30_000);
 		socket.setEncoding('utf8');
 		socket.once('secureConnect', () => {
 			void this.authenticate(socket).catch(error => {
@@ -91,16 +100,30 @@ export class TwitchChatClient {
 				socket.destroy();
 			});
 		});
-		socket.on('data', data => this.consume(String(data)));
+		socket.on('data', data => {
+			if (this.socket === socket && !socket.destroyed) this.consume(String(data));
+		});
 		socket.on('error', error => logger.warn('Twitch IRC socket error', error));
 		socket.once('close', () => {
-			if (this.socket === socket) this.socket = null;
-			this.connecting = false;
-			this.connected = false;
-			if (this.sendTimer) clearTimeout(this.sendTimer);
-			this.sendTimer = null;
+			if (this.socket !== socket) return;
+			this.resetConnection();
 			if (!this.stopped) this.scheduleReconnect();
 		});
+	}
+
+	private resetConnection(): void {
+		this.socket = null;
+		this.buffer = '';
+		this.connected = false;
+		this.connecting = false;
+		if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
+		this.welcomeTimer = null;
+		if (this.sendTimer) clearTimeout(this.sendTimer);
+		this.sendTimer = null;
+		const error = new Error('Twitch IRC client disconnected');
+		this.inFlight?.reject(error);
+		this.inFlight = null;
+		for (const line of this.queue.splice(0)) line.reject(error);
 	}
 
 	private async authenticate(socket: TLSSocket): Promise<void> {
@@ -128,6 +151,9 @@ export class TwitchChatClient {
 			return;
 		}
 		if (message.command === '001') {
+			if (this.connected) return;
+			if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
+			this.welcomeTimer = null;
 			this.connecting = true;
 			this.connected = true;
 			this.retryCount = 0;
@@ -136,7 +162,7 @@ export class TwitchChatClient {
 			return;
 		}
 		if (message.command === 'RECONNECT') {
-			this.socket?.end();
+			this.socket?.destroy();
 			return;
 		}
 		if (message.command === 'NOTICE' || message.command === '464' || message.command === 'ERROR') {
@@ -214,6 +240,7 @@ export class TwitchChatClient {
 
 	private enqueue(line: string): Promise<void> {
 		if (!this.isConnected) return Promise.reject(new Error('Twitch IRC is not connected'));
+		if (this.queue.length >= 200) return Promise.reject(new Error('Twitch IRC send queue is full'));
 		return new Promise<void>((resolve, reject) => {
 			this.queue.push({ line, resolve, reject });
 			this.flushQueue();
@@ -225,17 +252,30 @@ export class TwitchChatClient {
 		if (this.sendTimer || !this.connected || !socket || socket.destroyed || this.queue.length === 0) return;
 		const next = this.queue.shift();
 		if (!next) return;
-		socket.write(`${next.line}\r\n`, error => {
-			if (error) {
-				next.reject(error);
-				return;
-			}
-			next.resolve();
+		// Reserve the slot before write. Its callback can be synchronous or delayed.
+		this.inFlight = next;
+		this.sendTimer = setTimeout(() => {
+			if (this.inFlight !== next) return;
+			this.resetConnection();
+			socket.destroy();
+			this.scheduleReconnect();
+		}, 15_000);
+		const finish = (error?: Error | null) => {
+			if (this.inFlight !== next || socket !== this.socket) return;
+			this.inFlight = null;
+			if (this.sendTimer) clearTimeout(this.sendTimer);
 			this.sendTimer = setTimeout(() => {
 				this.sendTimer = null;
 				this.flushQueue();
 			}, 1600);
-		});
+			if (error) next.reject(error);
+			else next.resolve();
+		};
+		try {
+			socket.write(next.line + '\r\n', finish);
+		} catch (error) {
+			finish(error instanceof Error ? error : new Error(String(error)));
+		}
 	}
 
 	async join(channel: string): Promise<void> {
@@ -254,7 +294,7 @@ export class TwitchChatClient {
 	async say(channel: string, message: string): Promise<void> {
 		const normalized = this.normalizeChannel(channel);
 		const cleanMessage = message.replace(/[\r\n]/g, ' ');
-		if (Buffer.byteLength(cleanMessage, 'utf8') > 450) throw new Error('Twitch chat message exceeds the 450-byte safety limit');
+		if (exceedsChatLimit(cleanMessage)) throw new Error('Twitch chat message exceeds the 450-byte safety limit');
 		return this.enqueue(`PRIVMSG #${normalized} :${cleanMessage}`);
 	}
 
@@ -277,14 +317,9 @@ export class TwitchChatClient {
 	async disconnect(): Promise<void> {
 		this.stopped = true;
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-		if (this.sendTimer) clearTimeout(this.sendTimer);
 		this.reconnectTimer = null;
-		this.sendTimer = null;
-		for (const line of this.queue.splice(0)) line.reject(new Error('Twitch IRC client disconnected'));
 		const socket = this.socket;
-		this.socket = null;
-		this.connecting = false;
-		this.connected = false;
+		this.resetConnection();
 		if (socket && !socket.destroyed) {
 			socket.write('QUIT\r\n');
 			socket.end();

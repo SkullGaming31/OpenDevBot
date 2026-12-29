@@ -30,3 +30,4 @@ QA-REPORT.md
 !/scripts/smoke-windows-release.ps1
 
 timerMessages.txt
+/jest-results.json

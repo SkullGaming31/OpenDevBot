@@ -9,7 +9,7 @@ import { sleep } from '../../util/util';
 const pendingDuels: Map<string, { challenger: string; amount: number; accepted: boolean }> = new Map();
 
 export function acceptDuel(username: string) {
-	const key = username.toLowerCase();
+	const key = username.replace(/^@/, '').toLowerCase();
 	const entry = pendingDuels.get(key);
 	if (!entry) return false;
 	entry.accepted = true;
@@ -18,7 +18,7 @@ export function acceptDuel(username: string) {
 }
 
 export function declineDuel(username: string) {
-	const key = username.toLowerCase();
+	const key = username.replace(/^@/, '').toLowerCase();
 	return pendingDuels.delete(key);
 }
 
@@ -41,65 +41,64 @@ const duel: Command = {
 		void text;
 		const chatClient = await getChatClient();
 
-		const username = user.toLowerCase();
-		void username;
-		const channelId = msg.channelId;
-
-		// Parse the challenged user and the duel amount from the arguments
-		const challengedUser = args[0];
-		if (challengedUser.includes('@')) challengedUser.replace('@', '');
-		const duelAmount = parseInt(args[1]);
+		const challengedUser = args[0]?.replace(/^@/, '').toLowerCase();
+		if (!challengedUser) return chatClient.say(channel, duel.usage ?? '!duel [user] [amount]');
+		if (challengedUser === user.toLowerCase()) return chatClient.say(channel, 'You cannot duel yourself.');
+		if (pendingDuels.has(challengedUser)) return chatClient.say(channel, 'This user already has a pending duel.');
+		const duelAmount = Number(args[1]);
 
 		// Check if the duel amount is valid
-		if (!duelAmount || duelAmount <= 0) return chatClient.say(channel, 'Invalid duel amount.');
+		if (!Number.isSafeInteger(duelAmount) || duelAmount <= 0) return chatClient.say(channel, 'Invalid duel amount.');
 
 		// Check if the challenged user exists
-		const challengedUserDoc = await balanceAdapter.getOrCreate(challengedUser.toLowerCase());
+		const challengedUserDoc = await balanceAdapter.getOrCreate(challengedUser);
 		if (!challengedUserDoc) return chatClient.say(channel, 'User not found.');
 
 		// Disallow dueling yourself
 		const challengerId = msg.userInfo.userId ?? msg.userInfo.userName;
-		const challengedId = challengedUserDoc.userId ?? challengedUser.toLowerCase();
+		const challengedId = challengedUserDoc.userId ?? challengedUser;
 		if (String(challengedId) === String(challengerId)) return chatClient.say(channel, 'You cannot duel yourself.');
 
-		// Check challenger has enough in wallet (legacy) or bank via adapter debitWallet
-		const hasFunds = await balanceAdapter.debitWallet(challengerId, duelAmount, msg.userInfo.userName, channelId);
-		if (!hasFunds) return chatClient.say(channel, 'You don\'t have enough balance to start the duel.');
-
-		// Ask the challenged user if they accept the duel and register a pending duel
-		pendingDuels.set(challengedUser.toLowerCase(), { challenger: challengerId, amount: duelAmount, accepted: false });
+		// The wager is settled from the loser's bank only after acceptance.
+		const challenger = await balanceAdapter.getOrCreate(challengerId, user);
+		if (challenger.balance.bank < duelAmount || challengedUserDoc.balance.bank < duelAmount) {
+			return chatClient.say(channel, 'Both players need enough in their bank for the duel.');
+		}
 		const currencyName = await getEconomyCurrencyName();
-		await chatClient.say(channel, `${challengedUser}, you have been challenged to a duel for ${duelAmount} ${currencyName} by ${msg.userInfo.displayName}. Type "!accept" to accept the duel or "!decline" to decline it.`);
+		if (pendingDuels.has(challengedUser)) return chatClient.say(channel, 'This user already has a pending duel.');
+		const challenge = { challenger: challengerId, amount: duelAmount, accepted: false };
+		pendingDuels.set(challengedUser, challenge);
+		try {
+			await chatClient.say(channel, `${challengedUser}, you have been challenged to a duel for ${duelAmount} ${currencyName} by ${msg.userInfo.displayName}. Type "!accept" to accept the duel or "!decline" to decline it.`);
 
-		// Wait for 1 minute for the challenged user to accept the duel
-		await sleep(60 * 1000);
+			// Wait for 1 minute for the challenged user to accept the duel
+			await sleep(60 * 1000);
+		} catch (error) {
+			if (pendingDuels.get(challengedUser) === challenge) pendingDuels.delete(challengedUser);
+			throw error;
+		}
 
 		// Check if the challenged user has accepted the duel
-		const pending = pendingDuels.get(challengedUser.toLowerCase());
-		if (!pending || !pending.accepted) {
-			pendingDuels.delete(challengedUser.toLowerCase());
+		const pending = pendingDuels.get(challengedUser);
+		if (pending !== challenge) return;
+		if (!pending.accepted) {
+			pendingDuels.delete(challengedUser);
 			return chatClient.say(channel, `${challengedUser} has declined the duel.`);
 		}
 		// remove pending entry
-		pendingDuels.delete(challengedUser.toLowerCase());
+		pendingDuels.delete(challengedUser);
 
 		// Choose a random winner and transfer amount atomically via adapter.transfer
 		const winnerIndex = Math.floor(Math.random() * 2);
-		const winner = winnerIndex === 0 ? (msg.userInfo.userId ?? msg.userInfo.userName) : (challengedUserDoc.userId ?? challengedUserDoc.userId ?? challengedUser.toLowerCase());
-		const loser = winnerIndex === 0 ? (challengedUserDoc.userId ?? challengedUser.toLowerCase()) : (msg.userInfo.userId ?? msg.userInfo.userName);
-
-		// Use adapter.transfer which uses economyService.transaction when available and falls back to atomic ops
-		await balanceAdapter.transfer(loser, winner, duelAmount);
-
-		// Announce the winner in the chat
-		await chatClient.say(channel, `${msg.userInfo.displayName} has won the duel against ${challengedUser} and won ${duelAmount} ${currencyName}!`);
-
-		// Reset the challenged user's duel challenge accepted flag (best-effort mirror)
+		const winner = winnerIndex === 0 ? challengerId : challengedId;
+		const loser = winnerIndex === 0 ? challengedId : challengerId;
 		try {
-			await balanceAdapter.getOrCreate(challengedUserDoc.userId ?? challengedUserDoc.userId ?? challengedUser.toLowerCase());
-		} catch (err) {
-			// ignore
+			await balanceAdapter.transfer(loser, winner, duelAmount);
+		} catch {
+			return chatClient.say(channel, 'Duel cancelled because the wager could not be transferred.');
 		}
+		const display = winnerIndex === 0 ? msg.userInfo.displayName : challengedUser;
+		return chatClient.say(channel, `${display} won the duel and received ${duelAmount} ${currencyName}!`);
 	}
 };
 

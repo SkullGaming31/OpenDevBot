@@ -192,7 +192,7 @@ export class TwitchApiClient {
 			const broadcasterId = asString(row['broadcaster_id']);
 			return {
 				id: broadcasterId,
-				name: asString(row['broadcaster_name']),
+				name: asString(row['broadcaster_login']) || asString(row['broadcaster_name']),
 				displayName: asString(row['broadcaster_name']),
 				delay: Number(row['delay'] ?? 0),
 				gameId: asString(row['game_id']),

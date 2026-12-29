@@ -1,0 +1,35 @@
+import { readFileSync } from 'fs';
+import { runInNewContext } from 'vm';
+import { compile, computed, ref } from 'vue';
+
+test('Quick Buttons locks writes until loaded and prevents overlapping sends', async () => {
+	let mount!: () => Promise<void>;
+	const fetch = jest.fn();
+	const window = { twitchApi: {}, adminApi: { fetch } };
+	const Vue = { ref, computed, onMounted: (callback: typeof mount) => { mount = callback; } };
+	const source = readFileSync('public/admin/quickButtons.js', 'utf8');
+	const component = runInNewContext(source + '\nwindow.QuickButtons', { window, Vue, TextEncoder });
+	expect(compile(component.template)).toBeInstanceOf(Function);
+	const view = component.setup({ showToast: jest.fn(), showConfirmModal: async () => true });
+	const button = { id: 'a', name: 'Hello', message: 'Welcome' };
+	fetch.mockResolvedValueOnce({ buttons: [button], revision: 3 });
+	const load = mount();
+	expect(view.locked.value).toBe(true);
+	await load;
+	expect(view.locked.value).toBe(false);
+	fetch.mockResolvedValueOnce({ ok: true, channel: 'test' });
+	await Promise.all([view.sendQuickButton(button), view.sendQuickButton(button)]);
+	expect(fetch).toHaveBeenCalledTimes(2);
+	expect(fetch.mock.calls[1][1]).toEqual({ method: 'POST', body: '{"revision":3}' });
+	expect(view.locked.value).toBe(false);
+	view.editQuickButton(button);
+	view.quickButtonMessage.value = '😀'.repeat(113);
+	expect(view.messageBytes.value).toBe(452);
+	await view.saveQuickButton();
+	await view.sendQuickButton({ ...button, message: view.quickButtonMessage.value });
+	expect(fetch).toHaveBeenCalledTimes(2);
+	fetch.mockResolvedValueOnce({ ok: true, revision: 4, buttons: [] });
+	await view.deleteQuickButton(button);
+	expect(view.editingQuickButtonId.value).toBe('');
+	expect(view.quickButtons.value).toEqual([]);
+});
