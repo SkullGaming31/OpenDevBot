@@ -482,6 +482,8 @@ function registerCommand(newCommand: Command, name: string) {
 
 // holds the ChatClient
 let chatClientInstance: ChatClient | undefined;
+let disconnectCount = 0;
+export function getChatDisconnectCount(): number { return disconnectCount; }
 
 /** Return the current client without creating or reconnecting it. */
 export function getExistingChatClient(): ChatClient | undefined {
@@ -570,6 +572,7 @@ async function openChatClient(): Promise<ChatClient> {
 
 	client.onDisconnect?.(() => {
 		if (client !== chatClientInstance) return;
+		disconnectCount++;
 		viewerWatchTimes.clear();
 		streams.clear();
 		moderatorChecks.clear();
