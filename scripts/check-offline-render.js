@@ -44,6 +44,17 @@ async function waitForPage(name) {
 
 async function main() {
 	const dashboard = await waitForPage('dashboard');
+	const management = await evaluate(dashboard, `(async () => {
+		const commands = await window.adminApi.fetch('/api/v1/admin/control-room');
+		if (!commands.builtins?.length || !commands.config?.economy) return false;
+		const menu = document.querySelector('.commands-nav');
+		if (!menu) return false;
+		menu.querySelector('summary').click();
+		menu.querySelector('button').click();
+		await window.Vue.nextTick();
+		return document.querySelector('main.room h2')?.textContent === 'Built-in Commands';
+	})()`);
+	if (!management) throw new Error('Packaged command catalog or Commands menu is unavailable');
 	const adminPage = await evaluate(dashboard, "(async () => { const result = await window.adminApi.fetch('/admin/eventsubs'); return typeof result === 'string' && result.includes('EventSub'); })()");
 	if (!adminPage) throw new Error('Dashboard could not access the authenticated EventSub page');
 	const opened = await evaluate(dashboard, "Boolean(window.logsApi && (window.logsApi.openWindow(), true))");

@@ -66,8 +66,8 @@ describe('gamble command', () => {
 		const debit = (jest.fn() as any).mockResolvedValue(true);
 		const credit = (jest.fn() as any);
 		jest.doMock('../../src/services/balanceAdapter', () => ({ getOrCreate: (jest.fn() as any).mockResolvedValue({ userId: 'u1', balance: 100 }), debitWallet: debit, creditWallet: credit }));
-		// force loss (randomInt > 3)
-		jest.doMock('node:crypto', () => ({ randomInt: (jest.fn() as any).mockReturnValue(10) }));
+		// force loss above the default 30 percent threshold
+		jest.doMock('node:crypto', () => ({ randomInt: (jest.fn() as any).mockReturnValue(100) }));
 
 		const cmd = await import('../../src/Commands/Fun/gamble');
 		const msg: any = { channelId: 'chan', userInfo: { userId: 'u1', userName: 'u1' } };

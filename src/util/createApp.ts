@@ -39,6 +39,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	const clientSecret = process.env.TWITCH_CLIENT_SECRET as string;
 	const redirectUri = process.env.TWITCH_REDIRECT_URL as string;
 
+	app.use('/api/v1/admin/control-room', express.json({ limit: '1mb' }));
 	app.use(express.json());
 	app.use(limiter);
 
@@ -111,6 +112,32 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		}
 		next();
 	}
+
+	app.get('/api/v1/admin/control-room', requireAdmin, async (_req, res) => {
+		try {
+			const builtins = await (await import('../chat')).ensureCommandCatalog();
+			const room = await import('../services/controlRoom');
+			res.json({ ...room.readSettings(), builtins, templates: room.gameTemplates, usage: room.usage(), defaults: room.defaults() });
+		} catch (error) {
+			logger.error('Cannot load Control Room', error);
+			res.status(500).json({ error: 'Cannot load Control Room settings.' });
+		}
+	});
+	app.put('/api/v1/admin/control-room', requireAdmin, async (req, res) => {
+		try {
+			await (await import('../chat')).ensureCommandCatalog();
+			const room = await import('../services/controlRoom');
+			if (req.body?.revision !== room.readSettings().revision) {
+				return res.status(409).json({ error: 'Settings changed. Reload before saving.' });
+			}
+			return res.json(room.saveSettings(req.body.config, req.body.revision));
+		} catch (error) {
+			if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+			if (error instanceof TypeError) return res.status(400).json({ error: 'Malformed settings.' });
+			logger.error('Cannot save Control Room', error);
+			return res.status(500).json({ error: 'Unable to save settings.' });
+		}
+	});
 
 	// Admin endpoints: list / join / part channels dynamically
 	app.get('/api/v1/chat/channels', requireAdmin, async (_req, res) => {

@@ -1,0 +1,46 @@
+[
+  {
+    "label": "Space Engineers",
+    "name": "spaceengineers",
+    "response": "Space Engineers is a sandbox game about engineering, construction and maintenance of space works. Players build space ships and space stations of various sizes and utilization (civil and military), pilot ships and perform asteroid mining. Space Engineers utilizes a realistic volumetric - based physics engine: all objects can be assembled, disassembled, damaged and destroyed or Advanced Rust in Space",
+    "aliases": [
+      "se"
+    ],
+    "userSeconds": 30
+  },
+  {
+    "label": "Warframe — About",
+    "name": "warframe",
+    "response": "Warframe is a free-to-play action role-playing third-person shooter multiplayer online game developed and published by Digital Extremes.",
+    "aliases": [],
+    "userSeconds": 0
+  },
+  {
+    "label": "Warframe — Lore",
+    "name": "warframelore",
+    "response": "In Warframe, players control members of the Tenno, a race of ancient warriors who have awoken from centuries of suspended animation far into Earth's future to find themselves at war in the planetary system with different factions. The Tenno use their powered Warframes along with a variety of weapons and abilities to complete missions. https://warframe.com/landing",
+    "aliases": [],
+    "userSeconds": 0
+  },
+  {
+    "label": "Warframe — Mastery rank",
+    "name": "warframemr",
+    "response": "Mastery Rank: PC: 21",
+    "aliases": [],
+    "userSeconds": 0
+  },
+  {
+    "label": "GTA — Jimmy Jackson",
+    "name": "gta",
+    "response": "Jimmy Jackson (32) grew up in Newfoundland, Canada. After losing his mother and witnessing his father’s death by police, Jimmy turned to crime and street racing. Hunted by police, he fled to Los Santos to start fresh and dominate the racing scene.",
+    "aliases": [],
+    "userSeconds": 0
+  },
+  {
+    "label": "GTA — Eugene Dixon",
+    "name": "gtaeugene",
+    "response": "Eugene Dixon(61) War vet, backstory coming soon...",
+    "aliases": [],
+    "userSeconds": 0
+  }
+]

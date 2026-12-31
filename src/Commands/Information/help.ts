@@ -1,3 +1,4 @@
+import { effectiveRules } from '../../services/controlRoom';
 import type { ChatMessage } from '../../twitch/types';
 import { commands, getChatClient } from '../../chat';
 import { Command } from '../../interfaces/Command';
@@ -9,11 +10,13 @@ const command: Command = {
 	execute: async (channel: string, user: string, args: string[], text: string, msg: ChatMessage) => {
 		void user; void args; void text; void msg;
 		const chatClient = await getChatClient();
-		const commandsList = Array.from(commands.values()).join(', ');
+		const rules = effectiveRules();
+		if (rules.length && !rules.some(r => r.enabled)) return;
+		const commandsList = (rules.length ? rules.filter(r => r.enabled).flatMap(r => [r.name, ...r.aliases]) : Array.from(commands.values())).join(', ');
 
-		// Check if the commands list exceeds 500 characters
-		if (commandsList.length > 500) {
-			const messages = splitIntoMessages(commandsList, 500);
+		// Command names are ASCII. Reserve space for the introductory text.
+		if (commandsList.length > 410) {
+			const messages = splitIntoMessages(commandsList, 450);
 			for (const message of messages) {
 				await chatClient.say(channel, message);
 			}

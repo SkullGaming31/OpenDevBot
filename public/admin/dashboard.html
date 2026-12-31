@@ -867,17 +867,19 @@
       text-align: center;
     }
   </style>
+  <link rel="stylesheet" href="./management.css">
 </head>
 
 <body>
   <div id="app"></div>
 
   <script src="./quickButtons.js"></script>
+  <script src="./management.js"></script>
   <script>
     const { createApp, ref, reactive, computed, onMounted, onUnmounted } = Vue;
 
     createApp({
-      components: { QuickButtons: window.QuickButtons },
+      components: { QuickButtons: window.QuickButtons, Management: window.Management },
       setup() {
         // Falls back to demo data when not running inside the Electron shell,
         // so this page can also be opened directly for preview.
@@ -886,18 +888,32 @@
         const userSignup = ref(null);
         const botSignup = ref(null);
         const activeView = ref('dashboard');
+        const commandsNav = ref(null);
+        const commandSections = ['Built-in Commands', 'Custom Commands', 'Timers', 'Usage Statistics'];
+        const roomSections = ['Session Analytics', 'Event Responses', 'Moderation', 'Economy Rules', 'Backup and Restore'];
+        const roomPage = ref('');
+        function selectRoom(section) {
+          roomPage.value = section;
+          activeView.value = 'management';
+          closeSettings();
+        }
         const settingsNav = ref(null);
-        const settingsSections = ['Monitor Filters', 'Twitch Accounts', 'Admin API Token'];
+        const settingsSections = ['Monitor Filters', 'Twitch Accounts', 'Admin API Token', ...roomSections];
         const settingsSection = ref(settingsSections[0]);
         function closeSettings() {
-          if (!settingsNav.value?.open) return;
-          settingsNav.value.open = false;
-          settingsNav.value.querySelector('summary').focus();
+          for (const nav of [settingsNav.value, commandsNav.value]) {
+            if (!nav?.open) continue;
+            nav.open = false;
+            nav.querySelector('summary').focus();
+          }
         }
         function dismissSettings(event) {
-          if (settingsNav.value && !settingsNav.value.contains(event.target)) settingsNav.value.open = false;
+          for (const nav of [settingsNav.value, commandsNav.value]) {
+            if (nav && !nav.contains(event.target)) nav.open = false;
+          }
         }
         function selectSettings(section) {
+          if (roomSections.includes(section)) return selectRoom(section);
           const entering = activeView.value !== 'settings';
           activeView.value = 'settings';
           settingsSection.value = section;
@@ -1769,6 +1785,7 @@
         return {
           userSignup, botSignup, activeView, docsPage, channels, joinInput, status, items, page, total, totalPages, queueTestSubmitting,
           settingsNav, settingsSections, settingsSection, selectSettings, closeSettings,
+          commandsNav, commandSections, roomSections, roomPage, selectRoom,
           selected, toast, signUp, signOutAccount, revokeAccount, accountActionPending, joinChannel, partChannel, setStatus, toggleSelect,
           requeue, remove, queueDryRunSamples, fmtTime, limit, botStatus, liveUptimeSeconds, formatUptime, openLogs,
           // Live monitor
@@ -1801,12 +1818,20 @@
         <button class="nav-item" :class="{ active: activeView === 'dashboard' }" @click="activeView='dashboard'">Dashboard</button>
         <button class="nav-item" :class="{ active: activeView === 'live' }" @click="activeView='live'">Live</button>
         <button class="nav-item" :class="{ active: activeView === 'quick-buttons' }" @click="activeView='quick-buttons'">Quick Buttons</button>
+        <details class="settings-nav commands-nav" ref="commandsNav" @keydown.esc.prevent="closeSettings">
+          <summary class="nav-item" :class="{ active: activeView === 'management' && commandSections.includes(roomPage) }">Commands</summary>
+          <div class="settings-menu">
+            <button v-for="section in commandSections" :key="section" class="nav-item"
+              :aria-current="activeView === 'management' && roomPage === section ? 'page' : null"
+              @click="selectRoom(section)">{{ section }}</button>
+          </div>
+        </details>
         <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy(), loadEconomyCurrency())">Economy</button>
         <details class="settings-nav" ref="settingsNav" @keydown.esc.prevent="closeSettings">
-          <summary class="nav-item" :class="{ active: activeView === 'settings' }">Settings</summary>
+          <summary class="nav-item" :class="{ active: activeView === 'settings' || (activeView === 'management' && roomSections.includes(roomPage)) }">Settings</summary>
           <div class="settings-menu">
             <button v-for="section in settingsSections" :key="section" class="nav-item"
-              :aria-current="activeView === 'settings' && settingsSection === section ? 'page' : null"
+              :aria-current="(activeView === 'settings' && settingsSection === section) || (activeView === 'management' && roomPage === section) ? 'page' : null"
               @click="selectSettings(section)">{{ section }}</button>
           </div>
         </details>
@@ -2071,6 +2096,8 @@
     <!-- Quick Buttons view -->
     <quick-buttons v-if="activeView === 'quick-buttons'" :show-toast="showToast" :show-confirm-modal="showConfirmModal" />
 
+    <management v-if="activeView === 'management'" :key="roomPage" :page="roomPage" :is-command="commandSections.includes(roomPage)" :confirm-action="showConfirmModal" :notify="showToast" />
+
     <!-- Settings view -->
     <main v-if="activeView === 'settings'" class="settings-main">
         <section class="panel">
@@ -2264,7 +2291,7 @@
               <h3>Examples</h3>
               <ul>
                 <li>Channel and account info: <code>!uptime</code>, <code>!followage</code>, <code>!watchtime</code>, <code>!socials</code></li>
-                <li>Warframe info: <code>!warframe about</code>, <code>!warframe lore</code>, <code>!warframe frames Excalibur</code></li>
+                <li>Game descriptions are optional. Operators can add them from Commands → Custom Commands → New from template.</li>
                 <li>Economy: <code>!bank</code>, <code>!bank deposit 100</code>, <code>!bank withdraw 50</code>, <code>!bank transfer @viewer 25</code></li>
                 <li>Games: <code>!hangman start</code>, <code>!gamble 10</code>, <code>!duel @viewer 10</code></li>
               </ul>

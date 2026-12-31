@@ -1,3 +1,4 @@
+import { registerRoomFiles } from './roomFiles';
 import { ipcMain } from 'electron';
 import logger from '../src/util/logger';
 
@@ -8,6 +9,7 @@ import logger from '../src/util/logger';
  */
 export function registerAdminProxy(port: number, localAdminToken?: string): void {
 	logger.info('[electron] adminProxy configured');
+	registerRoomFiles();
 
 	// In-memory override token that can be set from the renderer via IPC.
 	let overrideAdminToken: string | undefined;
