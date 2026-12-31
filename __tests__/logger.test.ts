@@ -175,13 +175,13 @@ describe('logger', () => {
 
 		try {
 			jest.unmock('../src/util/logger');
-			const { default: logger, setApplicationLogFile, setErrorLogFile } = await import('../src/util/logger');
+			const { default: logger, flushLogs, setApplicationLogFile, setErrorLogFile } = await import('../src/util/logger');
 			setApplicationLogFile(applicationLogPath);
 			setErrorLogFile(errorLogPath);
 			expect(fs.existsSync(path.dirname(applicationLogPath))).toBe(true);
 			logger.info('persistent application entry');
 			logger.error('persistent electron error');
-			await new Promise(resolve => setTimeout(resolve, 25));
+			await flushLogs();
 
 			expect(fs.readFileSync(applicationLogPath, 'utf8')).toContain('persistent application entry');
 			expect(fs.readFileSync(applicationLogPath, 'utf8')).toContain('persistent electron error');

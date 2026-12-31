@@ -830,6 +830,8 @@ export async function initializeTwitchEventSub(): Promise<void> {
 let eventSubListenerPromise: Promise<EventSubWsListener> | null = null;
 let recreationPromise: Promise<void> | null = null;
 let eventSubShuttingDown = false;
+let disconnectCount = 0;
+export function getEventSubDisconnectCount(): number { return disconnectCount; }
 
 export async function shutdownTwitchEventSub(): Promise<void> {
 	eventSubShuttingDown = true;
@@ -865,6 +867,7 @@ async function createEventSubListener(): Promise<EventSubWsListener> {
 	eventSubListener.start();
 
 	eventSubListener.onUserSocketDisconnect((userId: string, error?: Error) => {
+		if (!eventSubShuttingDown) disconnectCount++;
 		if (error) {
 			logger.error(`Socket disconnected for user ${userId}`, error);
 		} else {

@@ -18,14 +18,15 @@ config({
 import createApp from '../src/util/createApp';
 import { openSqliteDatabase } from '../src/database/sqliteConnection';
 import { initializeWebhookQueue } from '../src/Discord/webhookQueue';
-import logger, { setApplicationLogFile, setErrorLogFile } from '../src/util/logger';
+import logger, { flushLogs, setApplicationLogFile, setErrorLogFile } from '../src/util/logger';
+import { startSessionMonitor } from './sessionMonitor';
 import { registerAdminProxy } from './adminProxy';
 import { registerTwitchSignupHandler } from './twitchSignup';
 import { registerLogsBridge } from './logsBridge';
 import { initializeConstants } from '../src/util/constants';
-import { initializeTwitchEventSub, shutdownTwitchEventSub } from '../src/EventSubEvents';
+import { getEventSubDisconnectCount, initializeTwitchEventSub, shutdownTwitchEventSub } from '../src/EventSubEvents';
 import { startRetryWorker, stopRetryWorker } from '../src/EventSub/retryWorker';
-import { initializeChat, shutdownChat } from '../src/chat';
+import { getChatDisconnectCount, getExistingChatClient, initializeChat, shutdownChat } from '../src/chat';
 import { setBroadcaster } from '../src/util/monitorBroadcaster';
 import ErrorHandler from '../src/Handlers/errorHandler';
 import { deleteAllInjuries, deleteExpiredInjuries } from '../src/services/injuryCleanup';
@@ -53,6 +54,7 @@ import { isIntegrationEnabled } from '../src/util/integrationFlags';
 // app.commandLine.appendSwitch('no-sandbox');
 
 let mainWindow: BrowserWindow | null = null;
+let stopSessionMonitor: ReturnType<typeof startSessionMonitor> | undefined;
 const PORT = Number(process.env.PORT) || 3000;
 const localAdminToken = randomBytes(32).toString('hex');
 // runtime visibility map controlled by renderer
@@ -170,6 +172,7 @@ if (primaryInstance) {
 }
 
 async function startControlRoom(): Promise<void> {
+	if (shutdownStarted) return;
 	const logsDirectory = path.join(app.getPath('userData'), 'logs');
 	const applicationLogPath = path.join(logsDirectory, 'opendevbot.log');
 	const errorLogPath = path.join(logsDirectory, 'opendevbot-errors.log');
@@ -178,6 +181,12 @@ async function startControlRoom(): Promise<void> {
 	try {
 		setApplicationLogFile(applicationLogPath);
 		setErrorLogFile(errorLogPath);
+		stopSessionMonitor = startSessionMonitor(logsDirectory, () => ({
+			chatConnected: getExistingChatClient()?.isConnected ?? null,
+			chatDisconnects: getChatDisconnectCount(),
+			eventSubDisconnects: getEventSubDisconnectCount(),
+			workingSetsKiB: app.getAppMetrics().map(metric => metric.memory.workingSetSize),
+		}));
 		registerLogsBridge();
 		logger.info('Persistent Electron logs configured at', applicationLogPath);
 	} catch (error) {
@@ -241,6 +250,8 @@ app.on('before-quit', (event) => {
 			['EventSub retry worker', stopRetryWorker],
 			['EventSub listener', shutdownTwitchEventSub],
 			['chat client', shutdownChat],
+			['session monitor', async () => { await stopSessionMonitor?.(); }],
+			['log files', flushLogs],
 		];
 		for (const [service, cleanup] of cleanupSteps) {
 			try {

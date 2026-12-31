@@ -1,8 +1,10 @@
 import { TwitchApiClient } from '../src/twitch/helixClient';
 
-jest.mock('../src/auth/authProvider', () => ({
-	getAuthProvider: async () => ({ getAccessToken: async () => 'test-access-token' }),
-}));
+jest.mock('../src/auth/authProvider', () => {
+	const auth = { getAccessToken: jest.fn(async () => 'test-access-token') };
+	return { getAuthProvider: async () => auth };
+});
+import { getAuthProvider } from '../src/auth/authProvider';
 
 describe('native Twitch Helix client', () => {
 	const environment = process.env as Record<string, string | undefined>;
@@ -48,6 +50,29 @@ describe('native Twitch Helix client', () => {
 		const api = await TwitchApiClient.create();
 
 		await expect(api.users.getUserByName('sample')).rejects.toThrow('Twitch Helix GET /users failed (403): missing scope');
+	});
+
+	test('uses the broadcaster token for moderator lookups', async () => {
+		const moderatorResponse = () => new Response(JSON.stringify({
+			data: [{ user_id: '659523613', user_login: 'opendevbot', user_name: 'OpenDevBot' }],
+		}));
+		const fetchMock = jest.spyOn(global, 'fetch')
+			.mockResolvedValueOnce(moderatorResponse())
+			.mockResolvedValueOnce(moderatorResponse());
+		const auth = await getAuthProvider();
+		jest.mocked(auth.getAccessToken).mockClear();
+		const api = await TwitchApiClient.create();
+
+		await expect(api.moderation.checkUserMod('31124455', '659523613')).resolves.toBe(true);
+		await api.moderation.getModerators('31124455', { userId: '659523613' });
+
+		expect(auth.getAccessToken).toHaveBeenNthCalledWith(1, '31124455', true);
+		expect(auth.getAccessToken).toHaveBeenNthCalledWith(2, '31124455', true);
+		for (const [request] of fetchMock.mock.calls) {
+			const url = new URL(String(request));
+			expect(url.searchParams.get('broadcaster_id')).toBe('31124455');
+			expect(url.searchParams.has('moderator_id')).toBe(false);
+		}
 	});
 
 	test.each(['retry-after', 'ratelimit-reset'])('does not retry a 429 before a long %s window', async headerName => {

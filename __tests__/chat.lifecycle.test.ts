@@ -201,6 +201,30 @@ describe('chat lifecycle and message handling', () => {
 		const last = UserModel.findOneAndUpdate.mock.calls.reduce((sum: number, call: any) => sum + call[1].$inc.watchTime, 0);
 		expect(last).toBe(30000);
 	});
+	test('credit timer waits for a broadcaster and resumes after configuration', async () => {
+		usernames = [];
+		const { broadcasterInfo } = await import('../src/util/constants');
+		const saved = broadcasterInfo.splice(0);
+		const { initializeChat } = await import('../src/chat');
+		await initializeChat();
+		await jest.advanceTimersByTimeAsync(60000);
+		expect(userApiClient.streams.getStreamByUserId).not.toHaveBeenCalled();
+		broadcasterInfo.push(...saved);
+		await jest.advanceTimersByTimeAsync(60000);
+		expect(userApiClient.streams.getStreamByUserId).toHaveBeenCalledWith(saved[0].id);
+	});
+
+	test('failed moderator lookup skips the reminder and allows a later join to retry', async () => {
+		usernames = [];
+		userApiClient.moderation.checkUserMod.mockRejectedValueOnce(new Error('401'));
+		const { getChatClient } = await import('../src/chat');
+		await getChatClient();
+		await chatClient.handlers.join('firstchannel', 'opendevbot');
+		await chatClient.handlers.join('firstchannel', 'opendevbot');
+		expect(userApiClient.moderation.checkUserMod).toHaveBeenCalledTimes(2);
+		expect(chatClient.say).not.toHaveBeenCalled();
+	});
+
 	test("known bot exclusions and normal chatter credit", async () => {
 		usernames = [];
 		const { initializeChat } = await import("../src/chat");

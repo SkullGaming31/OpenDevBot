@@ -18,6 +18,9 @@ const mockAppOn = jest.fn((event: string, handler: (...args: unknown[]) => unkno
 	appHandlers.set(event, handler);
 });
 const mockAppQuit = jest.fn();
+const mockStopMonitor = jest.fn().mockResolvedValue(undefined);
+const mockStartMonitor = jest.fn(() => mockStopMonitor);
+const mockFlushLogs = jest.fn().mockResolvedValue(undefined);
 const mockLogger = {
 	info: jest.fn(), warn: jest.fn(), error: jest.fn(), time: jest.fn(), timeEnd: jest.fn(),
 };
@@ -59,8 +62,10 @@ describe('Electron startup integration flags', () => {
 		jest.doMock('../../src/database/sqliteConnection', () => ({ openSqliteDatabase: jest.fn() }));
 		jest.doMock('../../src/Discord/webhookQueue', () => ({ initializeWebhookQueue: jest.fn() }));
 		jest.doMock('../../src/util/logger', () => ({
+			flushLogs: mockFlushLogs,
 			__esModule: true, default: mockLogger, setApplicationLogFile: jest.fn(), setErrorLogFile: jest.fn(),
 		}));
+		jest.doMock('../../electron/sessionMonitor', () => ({ startSessionMonitor: mockStartMonitor }));
 		jest.doMock('../../electron/adminProxy', () => ({ registerAdminProxy: jest.fn() }));
 		jest.doMock('../../electron/twitchSignup', () => ({ registerTwitchSignupHandler: jest.fn() }));
 		jest.doMock('../../electron/logsBridge', () => ({ registerLogsBridge: jest.fn() }));
@@ -102,6 +107,7 @@ describe('Electron startup integration flags', () => {
 		expect(mockListen).not.toHaveBeenCalled();
 		expect(mockChat).not.toHaveBeenCalled();
 		expect(mockEventSub).not.toHaveBeenCalled();
+		expect(mockStartMonitor).not.toHaveBeenCalled();
 	});
 
 	it('restores the primary window when launched again', async () => {
@@ -270,6 +276,10 @@ describe('Electron startup integration flags', () => {
 
 		resolveChatStop();
 		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(mockStartMonitor).toHaveBeenCalledTimes(1);
+		expect(mockStopMonitor).toHaveBeenCalledTimes(1);
+		expect(mockFlushLogs.mock.invocationCallOrder[0]).toBeGreaterThan(mockStopMonitor.mock.invocationCallOrder[0]);
+		expect(mockAppQuit.mock.invocationCallOrder[0]).toBeGreaterThan(mockFlushLogs.mock.invocationCallOrder[0]);
 		expect(mockAppQuit).toHaveBeenCalledTimes(1);
 
 		const finalQuitEvent = { preventDefault: jest.fn() };

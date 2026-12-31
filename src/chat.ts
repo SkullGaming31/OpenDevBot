@@ -1,5 +1,5 @@
 import { TwitchChatClient } from './twitch/chatClient';
-import type { ChatMessage, TwitchChatClient as ChatClient, UserIdResolvable } from './twitch/types';
+import type { ChatMessage, TwitchChatClient as ChatClient } from './twitch/types';
 import fs from 'fs';
 import path from 'path';
 import { getUserApi } from './api/userApiClient';
@@ -143,7 +143,8 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 		if (running) return;
 		running = true;
 		try {
-			const broadcasterUserId = broadcasterInfo[0].id as UserIdResolvable;
+			const broadcasterUserId = broadcasterInfo[0]?.id;
+			if (!broadcasterUserId) return;
 			// Check live status first
 			let isLive = false;
 			try {
@@ -163,6 +164,7 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 			/* eslint-disable no-constant-condition */
 			while (true) {
 				const resp = await userApiClient.chat.getChatters(broadcasterUserId, { after, limit: 100 });
+				if (broadcasterInfo[0]?.id !== broadcasterUserId) return;
 				const chatters = resp?.data || [];
 				for (const chatter of chatters) {
 					if (seen.has(chatter.userId)) continue;
@@ -172,7 +174,7 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 						const isBot = knownBots && chatter.userName.toLowerCase() === knownBots.username.toLowerCase();
 						const isIgnoredUser = ['opendevbot', 'streamelements', 'streamlabs'].includes(chatter.userName.toLowerCase());
 						if (!isBot && !isIgnoredUser) {
-							const channelId = String(broadcasterInfo[0].id ?? '');
+							const channelId = broadcasterUserId;
 							const existingUser = await UserModel.findOne({ id: chatter.userId, channelId });
 							if (existingUser) {
 								await creditWallet(chatter.userId, 100, existingUser.username, channelId);
@@ -480,6 +482,8 @@ function registerCommand(newCommand: Command, name: string) {
 
 // holds the ChatClient
 let chatClientInstance: ChatClient | undefined;
+let disconnectCount = 0;
+export function getChatDisconnectCount(): number { return disconnectCount; }
 
 /** Return the current client without creating or reconnecting it. */
 export function getExistingChatClient(): ChatClient | undefined {
@@ -528,7 +532,15 @@ async function openChatClient(): Promise<ChatClient> {
 		if (user.toLowerCase() === 'opendevbot') {
 			if (moderatorChecks.has(channelId)) return;
 			moderatorChecks.add(channelId);
-			if (!await api.moderation.checkUserMod(channelId, openDevBotID) && client === chatClientInstance && client.isConnected) {
+			let isMod: boolean;
+			try {
+				isMod = await api.moderation.checkUserMod(channelId, openDevBotID);
+			} catch (error) {
+				moderatorChecks.delete(channelId);
+				logger.warn('Could not verify bot moderator status for channel ' + channelId, error);
+				return;
+			}
+			if (!isMod && client === chatClientInstance && client.isConnected) {
 				await client.say(channel, 'OpenDevBot is connected. Please make me a moderator to enable moderation commands.');
 			}
 			return;
@@ -560,6 +572,7 @@ async function openChatClient(): Promise<ChatClient> {
 
 	client.onDisconnect?.(() => {
 		if (client !== chatClientInstance) return;
+		disconnectCount++;
 		viewerWatchTimes.clear();
 		streams.clear();
 		moderatorChecks.clear();

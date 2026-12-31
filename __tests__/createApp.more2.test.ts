@@ -26,6 +26,20 @@ describe('createApp additional uncovered branches', () => {
     expect(decodeURIComponent(res.headers.location)).toContain('channel:manage:extensions');
   });
 
+  it('GET /api/v1/twitch?type=user includes the valid moderator-read scope', async () => {
+    jest.resetModules();
+    jest.doMock('axios', () => ({ post: jest.fn(), get: jest.fn() }));
+
+    const createApp = (await import('../src/util/createApp')).default as any;
+    const request = (await import('supertest')).default;
+    const app = createApp();
+
+    const res = await request(app).get('/api/v1/twitch').query({ type: 'user' });
+    expect(res.status).toBe(302);
+    expect(decodeURIComponent(res.headers.location)).toContain('moderation:read');
+    expect(decodeURIComponent(res.headers.location)).not.toContain('user:read:moderators');
+  });
+
   it('GET /api/v1/auth/twitch redirects to /api/v1/twitch with type', async () => {
     jest.resetModules();
     jest.doMock('axios', () => ({ post: jest.fn(), get: jest.fn() }));

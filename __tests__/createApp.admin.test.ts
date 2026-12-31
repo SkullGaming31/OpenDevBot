@@ -4,6 +4,10 @@ jest.setTimeout(20000);
 
 import request from 'supertest';
 import { useInMemorySqliteDatabase } from './sqliteTestSetup';
+import { initializeWebhookQueue } from '../src/Discord/webhookQueue';
+
+// The route test owns the database row. Delivery is covered in queue.reliability.test.ts.
+jest.mock('../src/Discord/webhookQueue', () => ({ initializeWebhookQueue: jest.fn() }));
 
 describe('createApp admin webhook endpoints', () => {
 	useInMemorySqliteDatabase();
@@ -36,11 +40,13 @@ describe('createApp admin webhook endpoints', () => {
 
 		let res = await request(app).post('/api/v1/admin/webhooks/requeue').set('x-admin-token', 'thisisnotmysecrettoken').send({});
 		expect(res.status).toBe(400);
+		expect(initializeWebhookQueue).not.toHaveBeenCalled();
 
 		// valid ids
 		res = await request(app).post('/api/v1/admin/webhooks/requeue').set('x-admin-token', 'thisisnotmysecrettoken').send({ ids: [item._id] });
 		expect(res.status).toBe(200);
 		expect(res.body).toMatchObject({ ok: true, matched: 1, modified: 1 });
+		expect(initializeWebhookQueue).toHaveBeenCalledTimes(1);
 		expect((await WebhookQueueModel.findOne({ _id: item._id }).lean())?.status).toBe('pending');
 	});
 

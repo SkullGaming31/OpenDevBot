@@ -25,6 +25,19 @@ const initialEnvLevel = process.env.LOG_LEVEL ? String(process.env.LOG_LEVEL).to
 
 let errorLogFile = process.env.ERROR_LOG_FILE || path.join(process.cwd(), 'logs', 'errors.log');
 let applicationLogFile: string | null = null;
+const writes = new Set<Promise<void>>();
+
+function appendLog(file: string, line: string): void {
+	const write = fs.promises.appendFile(file, line).catch(error => {
+		console.error(file === errorLogFile ? 'logger: failed to write to error log file' : 'logger: failed to write application log file', error);
+	});
+	writes.add(write);
+	void write.finally(() => writes.delete(write));
+}
+
+export async function flushLogs(): Promise<void> {
+	await Promise.all([...writes]);
+}
 
 // Ensure the log directory exists (best-effort, synchronous during startup is fine)
 try {
@@ -163,9 +176,7 @@ function emitLog(level: Level, args: unknown[]): void {
 	}
 	if (applicationLogFile) {
 		const line = `[${timestamp}] [${level.toUpperCase()}] ${message}\n`;
-		fs.promises.appendFile(applicationLogFile, line).catch(error => {
-			console.error('logger: failed to write application log file', error);
-		});
+		appendLog(applicationLogFile, line);
 	}
 }
 
@@ -209,10 +220,7 @@ export const error: LogFn = (...args: unknown[]) => {
 	// Also append to the error log file asynchronously to avoid blocking
 	const timestamp = new Date().toISOString();
 	const msg = `[${timestamp}] ${formatForLog(args)}\n`;
-	fs.promises.appendFile(errorLogFile, msg).catch((err) => {
-		// Best-effort: if file write fails, log to console but don't throw
-		console.error('logger: failed to write to error log file', err);
-	});
+	appendLog(errorLogFile, msg);
 };
 
 /**
