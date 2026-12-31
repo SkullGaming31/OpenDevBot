@@ -129,8 +129,9 @@ export class TwitchApiClient {
 		endpoint: string,
 		query: Record<string, string | number | undefined>,
 		authUserId?: string,
+		requireAuthUser?: boolean,
 	): Promise<TwitchPaginatedResponse<T>> {
-		const result = await this.request<TwitchResponse<T>>(endpoint, { query, authUserId });
+		const result = await this.request<TwitchResponse<T>>(endpoint, { query, authUserId, requireAuthUser });
 		return {
 			data: result.data ?? [],
 			total: result.total,
@@ -258,10 +259,9 @@ export class TwitchApiClient {
 		getModerators: async (broadcasterId: string, options: { userId?: string } = {}): Promise<TwitchPaginatedResponse<TwitchModerator>> => {
 			const response = await this.paginated<TwitchRecord>('/moderation/moderators', {
 				broadcaster_id: broadcasterId,
-				moderator_id: BOT_USER_ID,
 				user_id: options.userId,
 				first: 100,
-			}, BOT_USER_ID);
+			}, broadcasterId, true);
 			return {
 				...response,
 				data: response.data.map(row => ({
@@ -275,10 +275,10 @@ export class TwitchApiClient {
 			const response = await this.request<TwitchResponse<TwitchRecord>>('/moderation/moderators', {
 				query: {
 					broadcaster_id: broadcasterId,
-					moderator_id: BOT_USER_ID,
 					user_id: userId,
 				},
-				authUserId: BOT_USER_ID,
+				authUserId: broadcasterId,
+				requireAuthUser: true,
 			});
 			return Boolean(response.data?.some(row => asString(row['user_id']) === userId));
 		},
