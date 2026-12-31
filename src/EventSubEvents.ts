@@ -1,3 +1,4 @@
+import { eventReply, EventKey, readSettings } from './services/controlRoom';
 import { config } from 'dotenv';
 import { EmbedBuilder } from 'discord.js';
 import { enqueueWebhook } from './Discord/webhookQueue';
@@ -29,9 +30,13 @@ function subscriptionTier(tier: string): string {
 }
 
 const CHECK_IN_REWARD_TITLE = 'check in';
-const CHECK_IN_CURRENCY_AMOUNT = 150;
 
-async function sendEventSubChatMessage(channel: string, message: string): Promise<void> {
+async function sendEventSubChatMessage(channel: string, message: string, event?: EventKey, values: Record<string, string | number> = {}): Promise<void> {
+	if (event) {
+		const reply = eventReply(event, channel, message, values);
+		if (reply === null) return;
+		message = reply;
+	}
 	if (!isIntegrationEnabled('ENABLE_CHAT')) return;
 	const client = getExistingChatClient();
 	if (!client || !client.isConnected) {
@@ -271,7 +276,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 				if (broadcasterInfoResult.broadcasterType === '') return;
 				await sendEventSubChatMessage(
 					info.name,
-					`${gift.gifterDisplayName} gifted ${gift.amount} Tier ${subscriptionTier(gift.tier)} ${gift.amount === 1 ? 'sub' : 'subs'} to ${gift.broadcasterName}!${gift.cumulativeAmount ? ' Total gifted: ' + gift.cumulativeAmount : ''}`,
+					`${gift.gifterDisplayName} gifted ${gift.amount} Tier ${subscriptionTier(gift.tier)} ${gift.amount === 1 ? 'sub' : 'subs'} to ${gift.broadcasterName}!${gift.cumulativeAmount ? ' Total gifted: ' + gift.cumulativeAmount : ''}`, 'gift', { user: gift.gifterDisplayName || 'Anonymous', amount: gift.amount },
 				);
 
 				const giftedSubs = new EmbedBuilder()
@@ -351,7 +356,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 					// await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [resubEmbed] });
 					await sendEventSubChatMessage(
 						info.name,
-						`${s.userDisplayName} has resubbed to the channel for ${s.cumulativeMonths} Months, currently on a ${s.streakMonths} streak, ${s.messageText}`,
+						`${s.userDisplayName} has resubbed to the channel for ${s.cumulativeMonths} Months, currently on a ${s.streakMonths} streak, ${s.messageText}`, 'resub', { user: s.userDisplayName, months: s.cumulativeMonths },
 					);
 				} catch (error) {
 					logger.error(error);
@@ -434,7 +439,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 						logger.info(`Users Channel Description: ${userInfo.description}`);
 					}
 
-					await sendEventSubChatMessage(info.name, `${randomMessage}`);
+					await sendEventSubChatMessage(info.name, randomMessage, 'follow', { user: userInfo.displayName });
 					await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [followEmbed] });
 					try { broadcast('eventsub:follow', { broadcaster: info.name, user: userInfo.displayName }); } catch (e) { void e; }
 				} catch (error) {
@@ -468,7 +473,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 				try {
 					await sendEventSubChatMessage(
 						info.name,
-						`${s.userName} subscribed to the channel at Tier ${subTier}!`,
+						`${s.userName} subscribed to the channel at Tier ${subTier}!`, 'subscription', { user: s.userName, tier: subTier },
 					);
 					// await twitchActivity.send({ embeds: [subEmbed] });
 					try { broadcast('eventsub:subscription', { broadcaster: info.name, user: s.userName, tier: s.tier }); } catch (e) { void e; }
@@ -517,7 +522,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 					try {
 						await sendEventSubChatMessage(
 							info.name,
-							`${cheer.userDisplayName} has cheered ${cheer.bits} bits in ${info.name}`,
+							`${cheer.userDisplayName} has cheered ${cheer.bits} bits in ${info.name}`, 'bits', { user: cheer.userDisplayName || 'Anonymous', bits: cheer.bits },
 						);
 						await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [cheerEmbed] });
 						try { broadcast('eventsub:cheer', { broadcaster: info.name, user: cheer.userDisplayName, bits: cheer.bits, message: cheer.message }); } catch (e) { void e; }
@@ -564,7 +569,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 
 					const raidMessage =
 						`${raidingBroadcaster.displayName} has raided ${raidedBroadcaster.displayName}'s channel with ${raidToEvent.viewers} viewers!`;
-					await sendEventSubChatMessage(info.name, raidMessage);
+					await sendEventSubChatMessage(info.name, raidMessage, 'raid', { user: raidingBroadcaster.displayName, viewers: raidToEvent.viewers });
 					await enqueueWebhook(TWITCH_ACTIVITY_ID, TWITCH_ACTIVITY_TOKEN, { embeds: [raidEmbed] });
 					try { broadcast('eventsub:raid', { broadcaster: info.name, raider: raidingBroadcaster.displayName, viewers: raidToEvent.viewers }); } catch (e) { void e; }
 
@@ -790,7 +795,7 @@ export async function initializeTwitchEventSub(): Promise<void> {
 								userId,
 								userDisplayName,
 								rewardTitle,
-								CHECK_IN_CURRENCY_AMOUNT,
+								readSettings().config.economy.checkIn,
 							);
 						} else {
 							// Preserve the optional legacy behavior for non-Check-In rewards.

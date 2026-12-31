@@ -14,7 +14,8 @@ import { EmbedBuilder } from 'discord.js';
 import { enqueueWebhook } from './Discord/webhookQueue';
 import { UserModel } from './database/models/userModel';
 import { creditWallet } from './services/balanceAdapter';
-import { parseCommandText, getCooldownRemaining, checkCommandPermission } from './util/commandHelpers';
+import { commandRunner, moderationFilter, timerRunner } from './services/chatAutomation';
+import { catalog, readSettings, registerBuiltin } from './services/controlRoom';
 import { broadcast } from './util/monitorBroadcaster';
 import { getUsernamesFromDatabase } from './database/tokenStore';
 import { randomInt } from 'crypto';
@@ -87,7 +88,7 @@ export const joinedChannels: Set<string> = new Set<string>();
  * @param commandsDir The directory to load commands from
  * @param commands The object to store the loaded commands in
  */
-async function loadCommands(commandsDir: string, commands: Record<string, Command>, client: ChatClient): Promise<void> {
+async function loadCommands(commandsDir: string, commands: Record<string, Command>, client?: ChatClient): Promise<void> {
 	const commandModules = fs.readdirSync(commandsDir);
 
 	for (const module of commandModules) {
@@ -107,14 +108,21 @@ async function loadCommands(commandsDir: string, commands: Record<string, Comman
 
 		const { name } = path.parse(module);
 		const loaded = await import(modulePath);
-		loaded.registerChatHandlers?.(client);
+		if (client) loaded.registerChatHandlers?.(client);
 		const command = loaded.default;
 		// Set the name property within the command object if it's not already set
 		command.name = command.name || name;
-		commands[command.name] = command; // Register the command with its name
+		registerBuiltin(command);
+		commands[command.name.toLowerCase()] = command; // Register the command with its name
 		registerCommand(command, name);
 	}
 }
+export async function ensureCommandCatalog() {
+	if (initialization) await initialization;
+	else if (!catalog.size) await loadCommands(path.join(__dirname, 'Commands'), Object.create(null));
+	return [...catalog.values()];
+}
+
 function isAllowedFileExtension(module: string): boolean {
 	// Accept both TypeScript and JavaScript files so commands load correctly
 	// in both development (source .ts) and built (dist .js) environments.
@@ -143,8 +151,9 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 		if (running) return;
 		running = true;
 		try {
+			const reward = readSettings().config.economy.reward;
 			const broadcasterUserId = broadcasterInfo[0]?.id;
-			if (!broadcasterUserId) return;
+			if (!reward || !broadcasterUserId) return;
 			// Check live status first
 			let isLive = false;
 			try {
@@ -177,11 +186,11 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 							const channelId = broadcasterUserId;
 							const existingUser = await UserModel.findOne({ id: chatter.userId, channelId });
 							if (existingUser) {
-								await creditWallet(chatter.userId, 100, existingUser.username, channelId);
+								await creditWallet(chatter.userId, reward, existingUser.username, channelId);
 							} else {
 								try {
 									await UserModel.create({ id: chatter.userId, username: chatter.userName, channelId, roles: 'User' });
-									await creditWallet(chatter.userId, 100, chatter.userName, channelId);
+									await creditWallet(chatter.userId, reward, chatter.userName, channelId);
 								} catch (e) {
 									if (e instanceof Error && e.message.includes('E11000')) {
 										logger.warn(`Duplicate user insert race for ${chatter.userName}`);
@@ -274,12 +283,24 @@ async function initializeClient(): Promise<void> {
 		return ids;
 	}
 
-	const commandCooldowns: Map<string, Map<string, number>> = new Map();
+	const run = commandRunner(chatClient, userApiClient, commands, getEditors);
+	const filter = moderationFilter();
+	const tick = timerRunner(chatClient, userApiClient, () => chatClient === chatClientInstance ? broadcasterInfo[0] : undefined);
+	void tick();
+	customTimer = setInterval(() => void tick(), 10000);
 	const commandHandler = async (channel: string, user: string, text: string, msg: ChatMessage) => {
 
 		// Emit a monitor event for the dashboard UI (if connected)
 		try { broadcast('chat:message', { channel, user, text, id: msg.id, displayName: msg.userInfo?.displayName }); } catch (e) { logger.debug('broadcast failed', e); }
 
+		const action = filter(msg, text);
+		if (action) {
+			if (action === 'delete' && msg.channelId && msg.id) {
+				try { await userApiClient.moderation.deleteChatMessages(msg.channelId, msg.id); }
+				catch (error) { logger.warn('Unable to remove filtered chat message', error); }
+			}
+			return;
+		}
 		const lowerText = text.toLowerCase();
 
 		// Auto-remove lurk when a lurking user sends any non-command chat message
@@ -356,56 +377,8 @@ async function initializeClient(): Promise<void> {
 			}
 		}
 		if (text.startsWith('!')) {
-			// log the raw command parsing for debugging
-			text.length > 200 ? text.slice(0, 200) + '...' : text;
-			// logger.debug(`[chat:command] Raw: ${preview}`);
-			const { args, commandName } = parseCommandText(text);
-			if (commandName === undefined) return;
-			const command = commands[commandName] || Object.values(commands).find(cmd => cmd.aliases?.includes(commandName));
-			if (!command) return;
-			const isModerator = msg.userInfo.isMod;
-			const isBroadcaster = msg.userInfo.isBroadcaster;
-			const isEditor = !!(command.moderator && !isModerator && !isBroadcaster && msg.channelId &&
-				(await getEditors(msg.channelId)).has(msg.userInfo.userId));
-
-			if (process.env.ENVIRONMENT === 'debug') { logger.info(command); }
-			try {
-				const currentTimestamp = Date.now();
-
-				// Get the user's cooldown map for commands
-				let userCooldowns = commandCooldowns.get(user);
-				if (!userCooldowns) {
-					userCooldowns = new Map<string, number>();
-					commandCooldowns.set(user, userCooldowns);
-				}
-
-				// Cooldown check
-				const lastExecuted = userCooldowns.get(commandName);
-				const remaining = getCooldownRemaining(lastExecuted, command.cooldown || 0, currentTimestamp);
-				if (remaining > 0) {
-					return chatClient.say(channel, `@${user}, this command is on cooldown. Please wait ${remaining} seconds.`);
-				}
-
-				// Permission checks
-				const editorFlag = isEditor; // computed earlier
-				// temporary staff check removed to avoid unused variable
-				const permission = checkCommandPermission(command, isModerator, isBroadcaster, editorFlag, msg.channelId);
-				if (!permission.allowed) {
-					if (permission.reason === 'devOnly') {
-						return chatClient.say(channel, 'This command is a devOnly command and can only be used in canadiendragon\'s Channel, https://twitch.tv/canadiendragon');
-					}
-					// default to moderator-only messaging
-					return chatClient.say(channel, `@${user}, you do not have permission to use this command.`);
-				}
-
-				// Execute the command (await in case command returns a promise)
-				userCooldowns.set(commandName, currentTimestamp);
-				await command.execute(channel, user, args, text, msg);
-			} catch (error: unknown) {
-				// Safely log error
-				if (error instanceof Error) logger.error(error.message);
-				else logger.error(String(error));
-			}
+			try { await run(channel, user, text, msg); }
+			catch (error) { logger.error('Command failed', error); }
 		} else {
 			if (text.includes('!join') || text.includes('!pokecatch') || text.includes('!pokestart')) return;
 			if (process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug') {
@@ -430,7 +403,7 @@ async function initializeClient(): Promise<void> {
 			const sendSocial = async () => {
 				try {
 					const broadcaster = broadcasterInfo[0];
-					if (!broadcaster?.id || !broadcaster.name) return;
+					if (!readSettings().config.social || !broadcaster?.id || !broadcaster.name) return;
 					const streamer = await userApiClient.streams.getStreamByUserId(broadcaster.id);
 					if (streamer !== null) {
 						const message = timerMessages[randomInt(timerMessages.length)];
@@ -491,6 +464,7 @@ export function getExistingChatClient(): ChatClient | undefined {
 }
 // IDs for timers started by this module so they can be cleared on shutdown
 let periodicSaveIntervalId: NodeJS.Timeout | null = null;
+let customTimer: NodeJS.Timeout | undefined;
 let socialTimeoutId: NodeJS.Timeout | null = null;
 let socialIntervalId: NodeJS.Timeout | null = null;
 /**
@@ -654,6 +628,8 @@ export async function shutdownChat(): Promise<void> {
 	try {
 		if (initialization || opening) await Promise.allSettled([initialization, opening]);
 		initialization = undefined;
+		clearInterval(customTimer);
+		customTimer = undefined;
 		if (socialTimeoutId) {
 			clearTimeout(socialTimeoutId);
 			socialTimeoutId = null;

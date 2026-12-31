@@ -10,6 +10,8 @@ for (const required of [
 	'/dist-electron/src/Commands/Fun/heist.js',
 	'/dist-electron/src/data/zones.json',
 	'/public/admin/quickButtons.js',
+	'/public/admin/management.js',
+	'/public/admin/management.css',
 	'/public/admin/dashboard.html',
 	'/public/admin/eventsubs.html',
 	'/public/admin/logs.html',

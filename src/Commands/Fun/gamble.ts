@@ -1,3 +1,4 @@
+import { readSettings } from '../../services/controlRoom';
 import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'node:crypto';
 import { getChatClient } from '../../chat';
@@ -76,6 +77,10 @@ const gamble: Command = {
 				return chatClient.say(channel, `Please provide a valid amount greater than 0 for gambling. Usage: ${gamble.usage}`);
 			}
 
+			const { minBet, maxBet, multiplier, winPercent } = readSettings().config.economy;
+			if (amount < minBet || (maxBet && amount > maxBet) || !Number.isSafeInteger(amount * multiplier)) {
+				return chatClient.say(channel, 'Wager outside the allowed range. Minimum ' + minBet + (maxBet ? ', maximum ' + maxBet : '') + '.');
+			}
 			// Attempt to debit the wager from the user's wallet first
 			const debited = await balanceAdapter.debitWallet(userKey, amount, msg.userInfo.userName, msg.channelId);
 			if (!debited) {
@@ -84,10 +89,10 @@ const gamble: Command = {
 			}
 
 			// Perform the gambling logic
-			const isWin = randomInt(1, 11) <= 3; // 30% chance of winning
+			const isWin = randomInt(1, 101) <= winPercent;
 			const currencyName = await getEconomyCurrencyName();
 			if (isWin) {
-				const winnings = amount * 2; // net profit equals winnings - stake; we'll credit the winnings
+				const winnings = amount * multiplier;
 				await balanceAdapter.creditWallet(userKey, winnings, msg.userInfo.userName, msg.channelId);
 				await chatClient.say(channel, `Congratulations ${user}! You won ${winnings} ${currencyName}.`);
 			} else {
