@@ -29,6 +29,25 @@ With !welcome @sam the target is sam. Other variables include {user}, {count}, {
 | Economy Rules | Change live chatter credits, Check In redemption rewards and !gamble bounds, win chance and gross payout multiplier. A maximum wager of zero removes the ceiling. Rules apply to future actions. |
 | Backup and Restore | Save a new JSON file or choose an existing trusted file to restore. |
 
+## Economy Rules
+
+Open **Settings → Economy Rules**, enter whole numbers and click **Save changes**. The rules apply to future rewards and wagers across configured channels. Saving leaves existing wallet and bank balances unchanged. The defaults below are the starting values. Your dashboard shows the current values.
+
+| Setting | Default | What it controls |
+| --- | ---: | --- |
+| Chatter reward per cycle | 100 | Each eligible user on Twitch’s chatter list receives this much bot currency in their wallet while the broadcaster is live. Set 0–1,000,000. |
+| Check In redemption reward | 150 | Wallet credit for redeeming a Twitch Channel Points reward named **Check In**. The name ignores capitalization and surrounding spaces. Set 1–1,000,000. Twitch controls the points cost separately. |
+| Minimum wager | 1 | Smallest amount accepted by `!gamble`. Must be at least 1. |
+| Maximum wager | 0 | Zero removes the configured cap. Otherwise enter at least the minimum wager. Viewers can only wager funds in their wallet. |
+| Win chance (%) | 30 | Probability of winning each wager, from 0 (always lose) to 100 (always win). |
+| Gross payout multiplier | 2 | On a win, the bot credits the wager times this number, including the original stake. Set 1–100. A multiplier of 1 returns only the stake. |
+
+The bot checks the chatter list every 60 seconds in normal operation and every 30 seconds in dev or debug mode. Viewers do not need to send a message each cycle. At the default rate, 60 eligible cycles earn 6,000 units.
+
+**Example** — A viewer with 500 in their wallet sends `!gamble 100`. The bot deducts 100 first. With the default rules, a win credits 200 and leaves **600** in the wallet, a net gain of 100. A loss leaves **400**. Bank funds stay untouched.
+
+Wager limits also apply to `!gamble all` and percentage wagers. The bot rejects out-of-range wagers before deducting funds. To change the command’s cooldown or disable it, open **Commands → Built-in Commands** and select `gamble`.
+
 ## Backup safety
 
 Keep exported files private. They contain viewer identities, watch time, inventory, bank accounts and wallet balances, as well as command settings, moderation and economy rules, timers, response templates, game-specific follow messages, Quick Buttons, monitor filters and currency name. Anything typed into a template is also copied.

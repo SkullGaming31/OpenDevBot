@@ -141,6 +141,10 @@ When stream online and offline events overlap, superseded notifications are
 skipped; already-started notifications finish before the next transition is
 announced.
 
+### Economy Rules
+
+Open **Settings → Economy Rules** to change live chatter credits, Check In rewards and `!gamble` payouts. See the [Control Room guide](docs/control-room-management.md#economy-rules) for defaults, limits and a wallet example.
+
 ### Tests
 
 Run `npm test` from the repository root. Tests are in `__tests__/`, with Electron
