@@ -836,6 +836,10 @@ let eventSubListenerPromise: Promise<EventSubWsListener> | null = null;
 let recreationPromise: Promise<void> | null = null;
 let eventSubShuttingDown = false;
 let disconnectCount = 0;
+let currentListener: TwitchEventSubClient | undefined;
+export function getEventSubSocketHealth() {
+	return currentListener?.socketHealth ?? { total: 0, connected: 0 };
+}
 export function getEventSubDisconnectCount(): number { return disconnectCount; }
 
 export async function shutdownTwitchEventSub(): Promise<void> {
@@ -867,6 +871,7 @@ export async function shutdownTwitchEventSub(): Promise<void> {
 async function createEventSubListener(): Promise<EventSubWsListener> {
 	const userApiClient: ApiClient = await getUserApi();
 	const eventSubListener = new TwitchEventSubClient(userApiClient);
+	currentListener = eventSubListener;
 
 	// Start the listener
 	eventSubListener.start();

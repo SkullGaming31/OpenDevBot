@@ -6,6 +6,8 @@
   "author": "SkullGaming31",
   "license": "MIT",
   "scripts": {
+    "check:live": "node scripts/check-live-access.js",
+    "test:stream": "jest --coverage=false --runInBand --testMatch \"**/liveStream.probe.ts\" \"**/controlRoom.test.ts\"",
     "build": "tsc",
     "postinstall": "node ./node_modules/electron/install.js",
     "electron:build": "tsc -p electron/tsconfig.json",

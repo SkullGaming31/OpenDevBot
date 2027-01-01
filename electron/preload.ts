@@ -7,7 +7,8 @@ contextBridge.exposeInMainWorld('twitchApi', {
 });
 
 contextBridge.exposeInMainWorld('adminApi', {
-	roomFiles: (action: 'sessions' | 'export' | 'restore') => ipcRenderer.invoke('room:files', action),
+	roomFiles: (action: 'health' | 'sessions' | 'export' | 'restore' | 'status' | 'folder' | 'configure' | 'delete' | 'restoreAuto', input?: unknown) =>
+		ipcRenderer.invoke('room:files', action, input),
 	fetch: (path: string, opts?: { method?: string; body?: string }) =>
 		ipcRenderer.invoke('admin:fetch', path, opts?.method, opts?.body)
 	,

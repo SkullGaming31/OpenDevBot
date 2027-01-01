@@ -7,8 +7,34 @@ window.Management = {
     const config = ref(null), builtins = ref([]), stats = ref([]), sessions = ref([]);
     const busy = ref(false), error = ref(''), query = ref(''), selected = ref(''), draft = ref(null);
     const aliases = ref(''), blocked = ref(''), notice = ref('');
+    const backups = ref(null), schedule = ref(null);
+    const latest = computed(() => backups.value?.rows.find(row => row.valid));
+    async function refreshBackups(resetDraft) {
+      const result = await api.roomFiles('status');
+      backups.value = result;
+      if (resetDraft) schedule.value = { ...result.settings };
+    }
     const editing = ['Built-in Commands', 'Custom Commands'].includes(props.page);
-    const readOnly = ['Session Analytics', 'Usage Statistics', 'Backup and Restore'].includes(props.page);
+    const readOnly = ['Connection Health', 'Session Analytics', 'Usage Statistics', 'Backup and Restore'].includes(props.page);
+    const health = ref(null);
+    const services = computed(() => {
+      if (!health.value) return [];
+      const { chat, events, database, discord } = health.value;
+      const sockets = events.total && events.connected === events.total;
+      const last = discord.last;
+      return [
+        ['Twitch IRC', !chat.enabled ? 'Disabled' : chat.connected ? 'Connected' : 'Disconnected',
+          chat.drops + ' disconnects', chat.enabled ? chat.connected : null],
+        ['EventSub', !events.enabled ? 'Disabled' : sockets ? 'Connected' : events.connected ? 'Partial' : 'No connection',
+          events.connected + ' of ' + events.total + ' sockets · ' + events.drops + ' disconnects', events.enabled ? !!sockets : null],
+        ['Discord activity', discord.paused ? 'Paused' : !discord.configured ? 'Not configured' :
+          !last ? 'No attempts' : last.success ? 'Last send succeeded' : 'Last send failed',
+          last ? date(last.at) + ' · ' + discord.failures + ' consecutive failures' : 'No delivery recorded this session',
+          discord.paused || !discord.configured || !last ? null : last.success],
+        ['SQLite', database.readable ? 'Readable' : 'Read failed', 'Local account metadata', database.readable],
+      ];
+    });
+    const openLogs = () => window.logsApi.openWindow();
     const custom = props.page === 'Custom Commands';
     const templates = ref([]);
     const events = { follow: 'Follow', subscription: 'Subscription', resub: 'Resubscription', gift: 'Gift subscriptions', raid: 'Incoming raid', bits: 'Bits' };
@@ -63,11 +89,15 @@ window.Management = {
     function load() {
       return task(async () => {
         if (!api) throw Error('Open this page in the desktop app.');
+        if (props.page === 'Connection Health') {
+          health.value = await api.roomFiles('health');
+          return;
+        }
         if (props.page === 'Session Analytics') {
           sessions.value = await api.roomFiles('sessions');
           return;
         }
-        if (props.page === 'Backup and Restore') return;
+        if (props.page === 'Backup and Restore') return refreshBackups(true);
         const result = await api.fetch(endpoint);
         accept(result);
         builtins.value = result.builtins;
@@ -104,12 +134,14 @@ window.Management = {
     async function remove() {
       if (await props.confirmAction(base.value ? 'Restore this command’s built-in defaults?' : 'Delete this custom command?')) await save('remove');
     }
-    function files(action) {
+    function files(action, name) {
       return task(async () => {
-        const result = await api.roomFiles(action);
+        notice.value = '';
+        const result = await api.roomFiles(action, action === 'configure' ? { ...schedule.value } : name);
         if (result) {
           notice.value = result;
-          if (action === 'restore') {
+          if (action === 'configure' || action === 'delete') await refreshBackups(action === 'configure');
+          if (action === 'restore' || action === 'restoreAuto') {
             await props.confirmAction(result + ' Reload the dashboard to refresh restored settings?') && location.reload();
           }
         }
@@ -122,8 +154,15 @@ window.Management = {
     }
     const date = v => new Date(v).toLocaleString();
     const chart = s => s.series.map((v,i) => (i * 400 / Math.max(1, s.series.length - 1)) + ',' + (72 - 68 * v / Math.max(1,s.peak))).join(' ');
-    onMounted(load);
-    return { config, editing, readOnly, custom, list, base, selected, draft, aliases, blocked, busy, error, query,
+    let refresh;
+    onMounted(() => {
+      load();
+      if (props.page === 'Connection Health') refresh = setInterval(() => {
+        if (!document.hidden) load();
+      }, 10000);
+    });
+    Vue.onUnmounted(() => clearInterval(refresh));
+    return { health, services, openLogs, backups, schedule, latest, config, editing, readOnly, custom, list, base, selected, draft, aliases, blocked, busy, error, query,
       usage, sessions, events, tokens, labels, notice, load, edit, add, templates, useTemplate, save, remove, files, reset, date, chart };
   },
   template: `
@@ -134,8 +173,73 @@ window.Management = {
         <button v-if="custom" class="btn btn-primary" :disabled="busy" @click="add">+ New command</button>
       </div>
       <p v-if="error" role="alert">{{error}}</p>
-      <p v-if="busy" role="status">Working…</p>
+      <p v-if="busy && !health" role="status">Working…</p>
+      <template v-if="page === 'Connection Health' && health">
+        <p>Last reading {{date(health.at)}} · Refreshes every 10 seconds while visible</p>
+        <div class="room-grid service-health">
+          <section class="panel room-card" v-for="[name,state,detail,ok] in services" :key="name">
+            <small>{{name}}</small>
+            <strong><i class="status-dot" :class="{up:ok === true, down:ok === false}"></i>{{state}}</strong>
+            <small>{{detail}}</small>
+          </section>
+        </div>
+        <section class="panel room-card">
+          <h3>Desktop resources</h3>
+          <div class="room-metrics">
+            <div><small>Running time</small><strong>{{Math.floor(health.resources.uptime/3600)}}h {{Math.floor(health.resources.uptime/60)%60}}m</strong></div>
+            <div><small>Desktop CPU</small><strong>{{health.resources.cpu}}%</strong></div>
+            <div><small>Desktop memory</small><strong>{{health.resources.desktopMiB}} MiB</strong></div>
+            <div><small>Main process heap</small><strong>{{health.resources.heapMiB}} MiB</strong></div>
+          </div>
+          <h3>Twitch authorization</h3>
+          <p>Expiry estimates use saved token times. This page does not validate or refresh tokens.</p>
+          <p v-if="!health.database.readable">Account data unavailable.</p>
+          <p v-else-if="!health.database.accounts.length">No linked accounts. Open Settings → Twitch Accounts to connect.</p>
+          <table v-else><thead><tr><th>Account</th><th>Role</th><th>Estimated expiry</th><th>Time status</th></tr></thead>
+            <tbody><tr v-for="(a,i) in health.database.accounts" :key="i"><td>{{a.login}}</td><td>{{a.role}}</td><td>{{a.expires ? date(a.expires) : '—'}}</td><td>{{a.state}}</td></tr></tbody>
+          </table>
+        </section>
+        <section class="panel room-card">
+          <div class="room-row"><h3>Recent warnings and errors</h3><button class="btn btn-ghost" @click="openLogs">Open logs</button></div>
+          <p v-if="!health.issues.length">No warnings or errors in recent logs.</p>
+          <div v-for="(issue,i) in health.issues" :key="i" class="room-row health-issue">
+            <strong>{{issue.source}}</strong><span>{{issue.level === 'warn' ? 'Warning' : 'Error'}}</span><small>{{date(issue.timestamp)}}</small>
+          </div>
+        </section>
+      </template>
       <section v-if="page === 'Backup and Restore'" class="panel room-card">
+        <p v-if="notice" role="status">{{notice}}</p>
+        <template v-if="backups && schedule">
+          <div class="room-row">
+            <h3>Automatic backups</h3>
+            <button class="btn btn-ghost" :disabled="busy" @click="files('folder')">Open backup folder</button>
+          </div>
+          <p v-if="backups.warning" role="alert">{{backups.warning}}</p>
+          <p>Latest verified backup · {{ latest ? date(latest.created) : 'None' }}</p>
+          <p>Next scheduled backup · {{ backups.next ? date(backups.next) : 'Off' }}</p>
+          <form @submit.prevent="files('configure')">
+            <div class="room-grid">
+              <label><input type="checkbox" v-model="schedule.enabled"> Enable automatic backups</label>
+              <label><input type="checkbox" v-model="schedule.startup" :disabled="!schedule.enabled"> On startup</label>
+              <label><input type="checkbox" v-model="schedule.shutdown" :disabled="!schedule.enabled"> On shutdown</label>
+              <label>Interval in hours<input type="number" min="1" max="168" required v-model.number="schedule.hours"></label>
+              <label>Backups to keep<input type="number" min="1" max="100" required v-model.number="schedule.keep"></label>
+            </div>
+            <button class="btn btn-primary" :disabled="busy">Save schedule</button>
+          </form>
+          <hr><h3>Automatic backup history</h3>
+          <p>Reload for the latest files. Restore only while offline with no active games. A recovery copy is saved first.</p>
+          <p v-if="!backups.rows.length">No automatic backups yet.</p>
+          <div class="room-row backup-entry" v-for="row in backups.rows" :key="row.name">
+            <div><strong>{{date(row.created)}} · {{row.trigger}}</strong>
+              <div v-if="row.valid">{{row.size.toLocaleString()}} bytes · {{row.viewers}} viewers · {{row.rules}} command rules</div>
+              <div v-else role="alert">Cannot verify this file. Restore disabled.</div>
+            </div>
+            <button class="btn btn-ghost" :disabled="busy || !row.valid" @click="files('restoreAuto', row.name)">Restore</button>
+            <button class="btn btn-ghost" :disabled="busy" @click="files('delete', row.name)">Delete</button>
+          </div>
+          <hr>
+        </template>
         <h3>Local backup</h3>
         <p>Save your commands, settings, timers, follow messages, event replies, economy rules, viewer profiles, inventory, wallets and bank balances as JSON.</p>
         <p>Keep this file private. It contains viewer data and message templates. Connected account tokens, webhook credentials, logs and usage counts are excluded.</p>
@@ -143,7 +247,6 @@ window.Management = {
         <hr><h3>Restore from a file</h3>
         <p>Only restore trusted files while offline with no games in progress. Review the profile and account counts before replacing current data. A recovery copy is saved automatically.</p>
         <button class="btn btn-ghost" :disabled="busy" @click="files('restore')">Choose backup…</button>
-        <p role="status">{{notice}}</p>
       </section>
       <template v-else-if="page === 'Session Analytics'">
         <p>Latest 20 desktop sessions · sampled once per minute. Memory totals can include shared pages.</p>

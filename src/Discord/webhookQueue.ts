@@ -16,6 +16,16 @@ const clients: Map<string, WebhookClient> = new Map();
 const processing: Map<string, boolean> = new Map();
 // Track consecutive failures per webhook id (do not key by token)
 const failureStreaks: Map<string, number> = new Map();
+let lastActivityDelivery: { at: number; success: boolean } | null = null;
+export function activityWebhookHealth() {
+	const id = process.env.DEV_DISCORD_TWITCH_ACTIVITY_ID;
+	return {
+		configured: !!(id && process.env.DEV_DISCORD_TWITCH_ACTIVITY_TOKEN),
+		paused: shouldPauseWebhookDelivery(),
+		failures: id ? failureStreaks.get(id) ?? 0 : 0,
+		last: lastActivityDelivery,
+	};
+}
 
 const DEFAULT_RATE_MS = Number(process.env.DISCORD_WEBHOOK_RATE_MS) || 1000; // default 1 second per webhook
 
@@ -95,12 +105,14 @@ async function processQueue(id: string, token: string) {
 				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
 				res = await client.send(item.payload as WebhookMessageCreateOptions);
 			}
+			if (id === process.env.DEV_DISCORD_TWITCH_ACTIVITY_ID) lastActivityDelivery = { at: Date.now(), success: true };
 			await item.resolve(res);
 			// reset failure streak on success
 			try { failureStreaks.set(id, 0); webhookFailureStreak.set({ webhookId: id }, 0); } catch (e) { /* ignore */ }
 			try { webhookAttempts.inc({ provider: 'discord', status: 'success' }); } catch (e) { /* ignore metrics errors */ }
 		} catch (err) {
 			try { webhookAttempts.inc({ provider: 'discord', status: 'error' }); } catch (e) { /* ignore metrics errors */ }
+			if (id === process.env.DEV_DISCORD_TWITCH_ACTIVITY_ID) lastActivityDelivery = { at: Date.now(), success: false };
 			// increment failure streak for this webhook id
 			try {
 				const prev = failureStreaks.get(id) || 0;
@@ -269,6 +281,8 @@ export function enqueueWebhook(id: string, token: string, payload: string | Webh
 }
 
 export function clearWebhookCache() {
+	lastActivityDelivery = null;
+	failureStreaks.clear();
 	// Destroys clients and queues (useful for tests)
 	for (const client of clients.values()) {
 		try {

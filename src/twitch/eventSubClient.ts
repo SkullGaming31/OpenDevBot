@@ -130,6 +130,10 @@ export interface TwitchEventSubListener {
  * reconnect/migration, notification dispatch, and subscription reconciliation.
  */
 class TwitchEventSubSessionClient implements TwitchEventSubListener {
+	get connected(): boolean {
+		return this.started && !!this.sessionId && this.socket?.readyState === 1;
+	}
+
 	private socket: WebSocket | null = null;
 	private previousSocket: WebSocket | null = null;
 	private sessionId: string | null = null;
@@ -651,6 +655,11 @@ class TwitchEventSubSessionClient implements TwitchEventSubListener {
 
 /** Routes the listener API to persistent websocket sessions, one per auth user. */
 export class TwitchEventSubClient implements TwitchEventSubListener {
+	get socketHealth() {
+		const sessions = [...this.sessions.values()];
+		return { total: sessions.length, connected: sessions.filter(session => session.connected).length };
+	}
+
 	private started = false;
 	private readonly sessions = new Map<string, TwitchEventSubSessionClient>();
 	private readonly disconnectHandlers: SocketHandler[] = [];
