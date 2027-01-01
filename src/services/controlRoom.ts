@@ -21,6 +21,15 @@ export interface Rule {
 export interface Timer { message: string; minutes: number; liveOnly: boolean; enabled: boolean }
 export const eventKeys = ['follow', 'subscription', 'resub', 'gift', 'raid', 'bits'] as const;
 export type EventKey = typeof eventKeys[number];
+function economyDefaults() {
+	return {
+		rewardSeconds: ['dev', 'debug'].includes(process.env.ENVIRONMENT ?? '') ? 30 : 60,
+		checkInBonus: 0, checkInCapDays: 7,
+		begHours: 12, begChance: 30, begMin: 1, begMax: 100,
+		subscriberMultiplier: 1, vipMultiplier: 1, moderatorMultiplier: 1,
+	};
+}
+
 export function defaults() {
 	return {
 		rules: [] as Rule[],
@@ -28,7 +37,7 @@ export function defaults() {
 		social: true,
 		events: Object.fromEntries(eventKeys.map(key => [key, { enabled: true, message: '' }])),
 		moderation: { blocked: [] as string[], repeatLimit: 0, exemptSubscribers: false, exemptVips: true, action: 'delete' },
-		economy: { reward: 100, checkIn: 150, minBet: 1, maxBet: 0, winPercent: 30, multiplier: 2 }
+		economy: { ...economyDefaults(), reward: 100, checkIn: 150, minBet: 1, maxBet: 0, winPercent: 30, multiplier: 2 }
 	};
 }
 export type Config = ReturnType<typeof defaults>;
@@ -105,11 +114,18 @@ export function validateConfig(c: Config): Config {
 		(repeatLimit === 0 || numberIn(repeatLimit, 2, 20)) && [exemptSubscribers, exemptVips].every(flag) &&
 		['delete', 'ignore'].includes(action), 'Invalid moderation rules');
 	const { reward, checkIn, minBet, maxBet, winPercent, multiplier } = c.economy;
+	const { rewardSeconds, subscriberMultiplier, vipMultiplier, moderatorMultiplier, begHours, begChance, begMin, begMax, checkInBonus, checkInCapDays } = { ...economyDefaults(), ...c.economy };
+	requireValid(numberIn(checkInBonus, 0, 1000000) && numberIn(checkInCapDays, 2, 365), 'Use a Check In bonus of 0–1,000,000 and a cap of 2–365 days');
+	requireValid(numberIn(begHours, 1, 168) && numberIn(begChance, 0, 100), 'Use 1–168 hours and a 0–100% chance for !beg');
+	requireValid(numberIn(begMin, 1, 1000000) && numberIn(begMax, begMin, 1000000), 'Use an ordered !beg payout range from 1 to 1,000,000');
+	requireValid(numberIn(rewardSeconds, 30, 3600) && rewardSeconds % 30 === 0, 'Use a reward interval of 30–3600 seconds in 30-second steps');
+	requireValid([subscriberMultiplier, vipMultiplier, moderatorMultiplier].every(value =>
+		typeof value === 'number' && numberIn(value * 10, 10, 100)), 'Role multipliers must be 1–10 in steps of 0.1');
 	requireValid(numberIn(reward, 0, 1000000) && numberIn(checkIn, 1, 1000000) && numberIn(minBet, 1, Number.MAX_SAFE_INTEGER) &&
 		(maxBet === 0 || numberIn(maxBet, minBet, Number.MAX_SAFE_INTEGER)) &&
 		numberIn(winPercent, 0, 100) && numberIn(multiplier, 1, 100), 'Invalid reward, wager range or payout');
 	return { rules, timers, social: c.social, events, moderation: { blocked, repeatLimit, exemptSubscribers, exemptVips, action },
-		economy: { reward, checkIn, minBet, maxBet, winPercent, multiplier } };
+		economy: { reward, checkIn, minBet, maxBet, winPercent, multiplier, rewardSeconds, subscriberMultiplier, vipMultiplier, moderatorMultiplier, begHours, begChance, begMin, begMax, checkInBonus, checkInCapDays } };
 }
 
 const empty = { revision: 0, config: defaults() };
@@ -119,7 +135,8 @@ export function readSettings() {
 		const db = getSqliteDatabase();
 		if (cached?.db === db) return cached.data;
 		const saved = Settings.findById('settings').execSync();
-		const data = saved ? { revision: saved.revision, config: { ...saved.config, rules: saved.config.rules.map(migrateGameRule) } } : empty;
+		const data = saved ? { revision: saved.revision, config: { ...saved.config, economy: { ...economyDefaults(), ...saved.config.economy },
+			rules: saved.config.rules.map(migrateGameRule) } } : empty;
 		cached = { db, data };
 		return data;
 	} catch (error) {

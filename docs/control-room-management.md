@@ -33,10 +33,11 @@ With !welcome @sam the target is sam. Other variables include {user}, {count}, {
 
 | Page | Behavior |
 | --- | --- |
+| Economy Analytics | View current wallets, bank balances and funded accounts. Select 24 hours, 7 days, 30 days or all time for transaction statistics. Reload to refresh. |
 | Session Analytics | Shows up to 20 desktop sessions, memory trends, sampled peaks, errors and disconnect notifications. Reload to refresh. An open session has no shutdown record yet. |
 | Event Responses | Set chat replies for follows, subscriptions, resubscriptions, gift subscriptions, incoming raids and cheers. Blank uses the original reply. Turning off a reply leaves Discord and other event actions active. Existing event eligibility rules still apply. |
 | Moderation | Block literal phrases ignoring case or set a consecutive duplicate threshold per user and channel. The repeat count resets after a ten-second gap. Zero disables repeat detection. Ignore stops normal processing, while Delete also requests removal from Twitch. Moderators and broadcasters are exempt. These rules supplement the original scam filter. |
-| Economy Rules | Change live chatter credits, Check In redemption rewards and !gamble bounds, win chance and gross payout multiplier. A maximum wager of zero removes the ceiling. Rules apply to future actions. |
+| Economy Rules | Change live chatter credits, Check In redemption rewards, !beg rewards and !gamble bounds, win chance and gross payout multiplier. A maximum wager of zero removes the ceiling. Rules apply to future actions. |
 | Backup and Restore | Save a new JSON file or choose an existing trusted file to restore. |
 
 ## Connection Health
@@ -57,13 +58,22 @@ Open **Settings → Economy Rules**, enter whole numbers and click **Save change
 | Setting | Default | What it controls |
 | --- | ---: | --- |
 | Chatter reward per cycle | 100 | Each eligible user on Twitch’s chatter list receives this much bot currency in their wallet while the broadcaster is live. Set 0–1,000,000. |
+| Interval in seconds | 60 | Choose 30–3,600 seconds in steps of 30. New dev and debug configurations start at 30 seconds. |
+| Subscriber, VIP and moderator multipliers | 1× each | Choose 1–10 in steps of 0.1 for each role. These apply only to live chatter credits. |
+| !beg hours between attempts | 12 | Wait 1–168 hours after each attempt, win or lose. Blocked retries do not extend the wait. Changing this setting also affects current waits. |
+| !beg win chance | 30% | Whole percentage from 0 to 100 per eligible attempt. |
+| !beg payout | 1–100 | Random wallet credit including both endpoints. Set equal values for a fixed payout. Both must be whole numbers from 1 to 1,000,000. |
+| Check In bonus per extra day | 0 (off) | Add 0–1,000,000 per consecutive day after day one to the first Twitch Check In of each UTC day. Missing a day resets the streak. |
+| Day bonus stops growing | 7 | Choose 2–365. With a base of 150, a bonus of 10 and a cap of 7, the first redemption pays 150 on day one, 160 on day two and 210 from day seven onward. |
 | Check In redemption reward | 150 | Wallet credit for redeeming a Twitch Channel Points reward named **Check In**. The name ignores capitalization and surrounding spaces. Set 1–1,000,000. Twitch controls the points cost separately. |
 | Minimum wager | 1 | Smallest amount accepted by `!gamble`. Must be at least 1. |
 | Maximum wager | 0 | Zero removes the configured cap. Otherwise enter at least the minimum wager. Viewers can only wager funds in their wallet. |
 | Win chance (%) | 30 | Probability of winning each wager, from 0 (always lose) to 100 (always win). |
 | Gross payout multiplier | 2 | On a win, the bot credits the wager times this number, including the original stake. Set 1–100. A multiplier of 1 returns only the stake. |
 
-The bot checks the chatter list every 60 seconds in normal operation and every 30 seconds in dev or debug mode. Viewers do not need to send a message each cycle. At the default rate, 60 eligible cycles earn 6,000 units.
+Viewers do not need to send a message each cycle. At the default rate, 60 eligible cycles earn 6,000 units. Changes take effect without restarting chat. The bot checks the interval every 30 seconds and skips missed cycles.
+
+Only the highest verified multiplier applies. With a base reward of 101, a 1.5× subscriber earns 151 after rounding down. A subscriber who is also a 2× VIP earns 202. Roles set to 1× require no lookup. A failed lookup logs a warning and leaves the base reward and any other verified bonuses available. Setting the base reward to zero stops chatter payouts and role lookups.
 
 **Example** — A viewer with 500 in their wallet sends `!gamble 100`. The bot deducts 100 first. With the default rules, a win credits 200 and leaves **600** in the wallet, a net gain of 100. A loss leaves **400**. Bank funds stay untouched.
 
@@ -86,3 +96,15 @@ Keep exported files private. They contain viewer identities, watch time, invento
 OAuth and admin credentials, webhook queues, session logs, transaction history, command counts, active games and redemption history are outside the backup. It is a selective replacement, not a full SQLite image.
 
 Restore while offline with no active games. Confirm the date and record counts in the desktop prompt. The app writes a recovery file to the recovery folder under Electron user data before applying the changes in one SQLite transaction. Reload the dashboard after restoring so existing editors pick up the restored values. To undo a restore, select its recovery file using the same dialog.
+
+### Check In streaks
+
+The bot uses the Twitch redemption time, falling back to receipt time if unavailable. Each distinct redemption pays the base amount. Same-day and late redemptions do not advance the streak or earn another bonus. Twitch retries with the same redemption ID pay nothing extra. Use Twitch's per-viewer limits to restrict how often viewers can redeem.
+
+Streaks are saved with wallet balances in backups. Older backups start with bonuses disabled. While disabled, redemptions do not advance the streak. The redemption ID history stays local and is separate from the wallet backup.
+
+### Economy Analytics
+
+Open **Settings → Economy Analytics**. Circulation is the sum of current wallet and bank balances across all accounts. Funded accounts have a combined balance above zero. The period selector only changes the transaction table, which defaults to the last seven days.
+
+Each row shows the count, sum and average amount recorded for that type. A transfer records a withdrawal, a deposit and a transfer. Admin balance edits can record a replacement balance, and some wallet credits have no log entry. Adding the rows together would overstate activity. Restoring a backup replaces balances but leaves local transaction history intact.

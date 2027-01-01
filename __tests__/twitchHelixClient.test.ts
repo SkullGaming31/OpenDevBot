@@ -52,6 +52,18 @@ describe('native Twitch Helix client', () => {
 		await expect(api.users.getUserByName('sample')).rejects.toThrow('Twitch Helix GET /users failed (403): missing scope');
 	});
 
+	test.each(['subscriber', 'vip', 'moderator'] as const)('batches %s rewards using only broadcaster credentials', async role => {
+		const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: [{ user_id: '22' }] })));
+		const api = await TwitchApiClient.create();
+		expect(await api.getChatterRoleIds(role, '123', ['22', '33'])).toEqual(['22']);
+		expect((await getAuthProvider()).getAccessToken).toHaveBeenLastCalledWith('123', true);
+		const url = new URL(String(fetchMock.mock.calls[0][0]));
+		expect(url.searchParams.getAll('user_id')).toEqual(['22', '33']);
+		expect(url.searchParams.get('broadcaster_id')).toBe('123');
+		expect(await api.getChatterRoleIds(role, '123', [])).toEqual([]);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	test('uses the broadcaster token for moderator lookups', async () => {
 		const moderatorResponse = () => new Response(JSON.stringify({
 			data: [{ user_id: '659523613', user_login: 'opendevbot', user_name: 'OpenDevBot' }],

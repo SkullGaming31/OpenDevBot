@@ -31,10 +31,9 @@ describe('migrated command unit tests (beg, dig, roulette)', () => {
 				.mockImplementationOnce(() => 0)  // successResponses index
 		}));
 
-		// Mock UserModel.findOne to make lastBegTime old
-		const userMock = { lastBegTime: new Date(0) };
+		jest.doMock('../../src/database/sqliteConnection', () => ({ ...jest.requireActual('../../src/database/sqliteConnection'), withSqliteTransaction: (run: () => unknown) => run() }));
 		jest.doMock('../../src/database/models/userModel', () => ({
-			UserModel: { findOne: jest.fn().mockResolvedValue(userMock), updateOne: jest.fn().mockResolvedValue(undefined) }
+			UserModel: { findOne: () => ({ execSync: () => null }), updateOne: () => ({ execSync: jest.fn() }) }
 		}));
 
 		const beg: any = await import('../../src/Commands/Fun/beg');

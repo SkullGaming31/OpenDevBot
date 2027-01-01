@@ -125,6 +125,17 @@ export class TwitchApiClient {
 		}
 	}
 
+	async getChatterRoleIds(role: 'subscriber' | 'vip' | 'moderator', broadcasterId: string, ids: string[]) {
+		if (!ids.length) return [];
+		if (ids.length > 100) throw new RangeError('Role lookup supports up to 100 chatters');
+		const endpoint = { subscriber: '/subscriptions', vip: '/channels/vips', moderator: '/moderation/moderators' }[role];
+		const result = await this.request<TwitchResponse<TwitchRecord>>(endpoint, {
+			authUserId: broadcasterId, requireAuthUser: true,
+			query: { broadcaster_id: broadcasterId, user_id: ids, first: 100 },
+		});
+		return (result.data ?? []).map(row => asString(row['user_id']));
+	}
+
 	private async paginated<T>(
 		endpoint: string,
 		query: Record<string, string | number | undefined>,

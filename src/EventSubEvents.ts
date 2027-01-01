@@ -790,12 +790,14 @@ export async function initializeTwitchEventSub(): Promise<void> {
 						if (rewardTitle.trim().toLowerCase() === CHECK_IN_REWARD_TITLE) {
 							const redemptionId = String(r['id'] ?? r['redemptionId'] ?? '');
 							if (!userId) throw new Error('Check In redemption did not include a Twitch user ID');
+							const { checkIn, checkInBonus, checkInCapDays } = readSettings().config.economy;
 							await grantChannelPointsWalletReward(
 								redemptionId,
 								userId,
 								userDisplayName,
 								rewardTitle,
-								readSettings().config.economy.checkIn,
+								checkIn,
+								{ bonus: checkInBonus, capDays: checkInCapDays, redeemedAt: String(r['redeemed_at'] ?? r['redeemedAt'] ?? '') },
 							);
 						} else {
 							// Preserve the optional legacy behavior for non-Check-In rewards.

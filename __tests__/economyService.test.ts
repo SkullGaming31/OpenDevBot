@@ -1,3 +1,4 @@
+import { exportRoom, restoreRoom } from '../src/services/roomBackup';
 import BankAccount from '../src/database/models/bankAccount';
 import ChannelPointsRedemptionGrant from '../src/database/models/channelPointsRedemption';
 import MarketplaceItem from '../src/database/models/marketplaceItem';
@@ -93,6 +94,44 @@ describe('economyService', () => {
 			amount: 150,
 			meta: { source: 'twitch_channel_points', redemptionId: 'redemption-1', rewardTitle: 'Check In' },
 		});
+	});
+
+	test('Check In advances once per UTC day, caps the bonus and resets after a gap', async () => {
+		const redeem = (id: string, time: string, user = 'viewer') =>
+			grantChannelPointsWalletReward(id, user, user, 'Check In', 150, {
+				bonus: 10, capDays: 3, redeemedAt: '2024-01-' + time + 'Z',
+			});
+		await redeem('a', '01T23:59:59');
+		expect(await Promise.all([redeem('b', '02T00:00:00'), redeem('b', '02T00:00:00')])).toEqual([true, false]);
+		await redeem('c', '02T12:00:00');
+		await redeem('late', '01T12:00:00');
+		await redeem('other', '02T12:00:00', 'other');
+		expect(await BankAccount.findOne({ userId: 'other' })).toMatchObject({ checkInStreak: 1, balance: { wallet: 150 } });
+		const backup = exportRoom();
+		await BankAccount.deleteMany({});
+		restoreRoom(backup);
+		expect(await BankAccount.findOne({ userId: 'viewer' })).toMatchObject({ checkInStreak: 2, balance: { wallet: 610 } });
+		await redeem('d', '03T00:00:00');
+		await redeem('e', '04T00:00:00');
+		expect(await BankAccount.findOne({ userId: 'viewer' })).toMatchObject({ checkInStreak: 4, balance: { wallet: 950 } });
+		await redeem('f', '06T00:00:00');
+		expect(await BankAccount.findOne({ userId: 'viewer' })).toMatchObject({ checkInStreak: 1, balance: { wallet: 1100 } });
+		delete backup.records.BankAccount[0].checkInDay;
+		expect(() => restoreRoom(backup)).toThrow('Invalid Check In streak');
+	});
+
+	test('a failed Check In audit rolls back the wallet, streak and redemption marker', async () => {
+		const redeem = () => grantChannelPointsWalletReward('retry', 'viewer', 'Viewer', 'Check In', 150,
+			{ bonus: 10, capDays: 7, redeemedAt: '' });
+		const audit = jest.spyOn(TransactionLog, 'createSync').mockImplementationOnce(() => { throw new Error('audit unavailable'); });
+		try {
+			await expect(redeem()).rejects.toThrow('audit unavailable');
+		} finally {
+			audit.mockRestore();
+		}
+		expect(await BankAccount.findOne({ userId: 'viewer' })).toBeNull();
+		await expect(redeem()).resolves.toBe(true);
+		expect(await BankAccount.findOne({ userId: 'viewer' })).toMatchObject({ checkInStreak: 1, balance: { wallet: 150 } });
 	});
 
 	test('preserves a legacy numeric bank balance when awarding a wallet reward', async () => {

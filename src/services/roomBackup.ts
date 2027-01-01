@@ -6,7 +6,7 @@ type Row = Record<string, unknown>;
 const fields = {
 	FollowMessage: '_id broadcasterName name gameId messages',
 	Users: '_id id username channelId roles balance lastBegTime challengedUser duelChallengeAccepted inventory watchTime',
-	BankAccount: '_id userId username balance createdAt updatedAt',
+	BankAccount: '_id userId username balance checkInDay checkInStreak createdAt updatedAt',
 	DashboardSettings: '_id monitor quickButtons revision economy createdAt updatedAt',
 };
 type Collection = keyof typeof fields;
@@ -78,7 +78,7 @@ export function validateBackup(data: RoomBackup): RoomBackup {
 				}
 				if (key === 'messages') requireValid(Array.isArray(v) && v.every(text), 'Invalid follow replies');
 				else if (key === 'inventory') requireValid(Array.isArray(v) && v.every(text), 'Invalid inventory');
-				else if (key === 'balance' || key === 'watchTime') requireValid(amount(v), 'Invalid viewer amount');
+				else if (key === 'balance' || key === 'watchTime' || key === 'checkInDay' || key === 'checkInStreak') requireValid(amount(v), 'Invalid viewer amount');
 				else if (key === 'duelChallengeAccepted') requireValid(typeof v === 'boolean', 'Invalid challenge');
 				else requireValid(typeof v === 'string', 'Invalid ' + key);
 				clean[key] = v;
@@ -87,6 +87,9 @@ export function validateBackup(data: RoomBackup): RoomBackup {
 				requireValid(Array.isArray(clean.messages), 'Missing follow replies');
 			} else if (collection === 'BankAccount') {
 				requireValid(text(clean.userId) && clean.balance && !accounts.has(clean.userId), 'Missing or duplicate bank account');
+				requireValid((clean.checkInDay === undefined && clean.checkInStreak === undefined) ||
+					(Number(clean.checkInDay) <= Math.floor(Date.now() / 86400000) && Number(clean.checkInStreak) >= 1 &&
+						Number(clean.checkInStreak) <= Number(clean.checkInDay) + 1), 'Invalid Check In streak');
 				accounts.add(clean.userId);
 			} else {
 				requireValid(text(clean.id) || text(clean.username), 'Missing viewer identity');

@@ -4,6 +4,8 @@ export interface IBankAccount {
 	_id?: string;
 	userId: string;
 	username: string;
+	checkInDay?: number;
+	checkInStreak?: number;
 	balance: {
 		bank: number;
 		wallet: number;

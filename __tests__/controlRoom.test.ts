@@ -145,6 +145,26 @@ test('preview renders sample values without writing usage or settings', () => {
 	expect(readSettings().revision).toBe(0);
 });
 
+test('legacy backups retain reward amounts and default to neutral role multipliers', () => {
+	const backup = JSON.parse(JSON.stringify(exportRoom()));
+	for (const key of ['checkInBonus', 'checkInCapDays', 'begHours', 'begChance', 'begMin', 'begMax', 'rewardSeconds', 'subscriberMultiplier', 'moderatorMultiplier', 'vipMultiplier']) delete backup.config.economy[key];
+	backup.config.economy.reward = 55;
+	restoreRoom(backup);
+	expect(readSettings().config.economy).toEqual({ ...defaults().economy, reward: 55 });
+});
+
+test('invalid economy edits leave saved settings intact', () => {
+	for (const patch of [{ checkInBonus: -1 }, { checkInCapDays: 1 }, { checkInCapDays: 366 },
+		{ begHours: 0 }, { begHours: 169 }, { begChance: 101 }, { begMin: 101 }, { begMax: 1.5 },
+		{ rewardSeconds: 45 }, { rewardSeconds: 0 }, { rewardSeconds: 3630 },
+		{ subscriberMultiplier: 1.01 }, { vipMultiplier: 0 }, { moderatorMultiplier: 11 }]) {
+		const config = defaults();
+		Object.assign(config.economy, patch);
+		expect(() => saveSettings(config, 0)).toThrow();
+	}
+	expect(readSettings().revision).toBe(0);
+});
+
 test('custom aliases share user and global cooldowns within the channel', async () => {
 	jest.useFakeTimers();
 	const { run, say } = fixture();
