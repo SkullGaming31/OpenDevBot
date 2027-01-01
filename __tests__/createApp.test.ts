@@ -6,7 +6,7 @@ const fetchMock = jest.fn();
 
 const tokenDoc = { scope: ['chat:read', 'chat:edit'] };
 const findOneAndUpdateMock = jest.fn().mockResolvedValue(tokenDoc);
-const TokenModelMock: any = { findOneAndUpdate: findOneAndUpdateMock };
+const TokenModelMock: any = { find: () => ({ execSync: () => [] }), findOneAndUpdate: findOneAndUpdateMock };
 
 jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: TokenModelMock }));
 

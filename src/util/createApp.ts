@@ -1,3 +1,4 @@
+import { botId } from './broadcaster';
 import { exceedsChatLimit } from '../twitch/chatLimits';
 import express from 'express';
 import path from 'path';
@@ -9,6 +10,7 @@ import { metricsHandler, healthHandler, readyHandler, getDbHealth } from '../mon
 import crypto from 'crypto';
 import { isIntegrationEnabled } from './integrationFlags';
 import { createEconomyAccountNameResolver } from '../services/economyAccountNames';
+import { viewers, viewerDetail, adjustViewer, ViewerError } from '../services/viewers';
 
 // Captured once when this module first loads (i.e. once per process
 // lifetime), not per createApp() call — that's what "uptime"/"last restart"
@@ -142,23 +144,9 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	// Admin endpoints: list / join / part channels dynamically
 	app.get('/api/v1/chat/channels', requireAdmin, async (_req, res) => {
 		try {
-			const { joinedChannels, getExistingChatClient } = await import('../chat');
-			const chatClientInitialized = typeof getExistingChatClient === 'function' && !!getExistingChatClient();
-			// If the in-memory cache is empty (e.g., chat subsystem not initialized
-			// yet), fall back to returning usernames from the token store so the
-			// admin UI still shows configured channels.
-			if ((!joinedChannels || joinedChannels.size === 0) && !chatClientInitialized) {
-				try {
-					const { getUsernamesFromDatabase } = await import('../database/tokenStore');
-					const users = await getUsernamesFromDatabase();
-					return res.json({ channels: users });
-				} catch (err) {
-					// fallback to empty list if DB read fails
-					logger.debug('Failed to load usernames from DB for channels fallback', err as Error);
-					return res.json({ channels: [] });
-				}
-			}
-			return res.json({ channels: Array.from(joinedChannels) });
+			const { joinedChannels } = await import('../chat');
+			// A saved token does not mean the chat client joined the channel.
+			return res.json({ channels: Array.from(joinedChannels ?? []) });
 		} catch (e) {
 			logger.error('Failed to list joined channels', e as Error);
 			return res.status(500).json({ error: 'failed' });
@@ -167,7 +155,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 
 	app.get('/api/v1/admin/twitch/accounts', requireAdmin, async (_req, res) => {
 		try {
-			const botUserId = String(process.env.OPENDEVBOT_ID || process.env.OPEN_DEV_BOT_ID || '659523613');
+			const botUserId = botId();
 			const tokens = await TokenModel.find({}).sort({ obtainmentTimestamp: -1 }).lean();
 			const accounts = tokens
 				.filter((token): token is typeof token & { user_id: string } =>
@@ -176,9 +164,11 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				.map(token => ({ userId: token.user_id, username: token.login }))
 				.filter(account => typeof account.username === 'string' && account.username.length > 0);
 
+			const broadcasters = accounts.filter(account => account.userId !== botUserId);
 			return res.json({
+				...(broadcasters.length > 1 ? { conflicts: broadcasters } : {}),
 				bot: accounts.find(account => account.userId === botUserId) || null,
-				streamer: accounts.find(account => account.userId !== botUserId) || null,
+				streamer: broadcasters.length === 1 ? broadcasters[0] : null,
 			});
 		} catch (error) {
 			logger.error('Failed to load Twitch signup accounts', error as Error);
@@ -187,7 +177,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	});
 
 	async function refreshServicesAfterTokenChange(userId: string): Promise<void> {
-		const botUserId = String(process.env.OPENDEVBOT_ID || process.env.OPEN_DEV_BOT_ID || '659523613');
+		const botUserId = botId();
 		const reloads: Promise<unknown>[] = [];
 		if (isIntegrationEnabled('ENABLE_CHAT')) {
 			reloads.push(import('../chat').then(chat =>
@@ -242,6 +232,11 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			await (await import('../auth/authProvider')).reloadUserToken(userId);
 
 			try {
+				if (userId !== botId()) {
+					const { broadcasterInfo, moderatorIDs, initializeConstants } = await import('./constants');
+					broadcasterInfo.length = moderatorIDs.length = 0;
+					if (isIntegrationEnabled('ENABLE_CHAT') && !isIntegrationEnabled('ENABLE_EVENTSUB')) await initializeConstants();
+				}
 				await refreshServicesAfterTokenChange(userId);
 			} catch (error) {
 				logger.error('Twitch account was removed but runtime services did not fully refresh', error);
@@ -402,6 +397,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			}
 			return res.json({ ok: true, joined: username, ...(eventSubError ? { eventSubError } : {}) });
 		} catch (e) {
+			if (e instanceof RangeError) return res.status(409).json({ error: e.message });
 			logger.error('Admin join failed', e as Error);
 			return res.status(500).json({ error: 'failed to join' });
 		}
@@ -809,6 +805,24 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 	app.delete('/api/v1/admin/economy/account/:userId', requireAdmin, deleteEconomyAccount(false));
 	app.delete('/api/v1/admin/economy/accounts/:accountId', requireAdmin, deleteEconomyAccount(true));
 
+	const viewerRoute = (handler: (req: express.Request) => unknown): express.RequestHandler => (req, res) => {
+		try { res.json(handler(req)); }
+		catch (error) {
+			if (error instanceof ViewerError) {
+				res.status(error.status).json({ error: error.message });
+				return;
+			}
+			logger.error('Viewer operation failed', error as Error);
+			res.status(500).json({ error: 'Viewer operation failed' });
+		}
+	};
+	app.get('/api/v1/admin/viewers', requireAdmin, viewerRoute(req => {
+		const page = Number(req.query.page ?? 1);
+		return viewers(String(req.query.q ?? ''), Number.isSafeInteger(page) && page > 0 ? page : 1);
+	}));
+	app.get('/api/v1/admin/viewers/:key', requireAdmin, viewerRoute(req => viewerDetail(String(req.params.key))));
+	app.post('/api/v1/admin/viewers/:key/adjust', requireAdmin, viewerRoute(req => adjustViewer(String(req.params.key), req.body ?? {})));
+
 	// Admin: list transactions (optionally filter by userId)
 	app.get('/api/v1/admin/economy/transactions', requireAdmin, async (req, res) => {
 		try {
@@ -1056,8 +1070,9 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		if (!isIntegrationEnabled('ENABLE_CHAT')) return res.status(409).json({ error: 'chat is disabled' });
 		try {
 			const { getChatClient, joinedChannels } = await import('../chat');
+			const normalized = username.replace(/^#/, '').toLowerCase();
+			if (!joinedChannels.has(normalized)) return res.status(409).json({ error: 'Channel is not joined' });
 			const client = await getChatClient();
-			const normalized = username.startsWith('#') ? username.slice(1) : username;
 			// Ensure we only call functions — some ChatClient variants expose
 			// `part` or `quit` as non-callable values in different versions.
 			// Use a small typed interface to avoid `any` and silence ESLint warnings.
@@ -1073,7 +1088,7 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 			joinedChannels.delete(normalized.toLowerCase());
 			let eventSub: { deleted: number; errors: Array<{ subscriptionId?: string; error: string }> } | undefined;
 			try {
-				const account = await findTwitchAccountForChannel(normalized);
+				const account = isIntegrationEnabled('ENABLE_EVENTSUB') && await findTwitchAccountForChannel(normalized);
 				if (account) {
 					const { pauseEventSubsForAuthUser } = await import('../EventSubEvents');
 					eventSub = await pauseEventSubsForAuthUser(String(account.user_id));
@@ -1333,12 +1348,16 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				if (!twitchUser || typeof userId !== 'string' || !userId.trim() || typeof username !== 'string' || !username.trim()) {
 					throw new Error('Twitch user response did not include a valid user identity');
 				}
-				const botUserId = String(process.env.OPENDEVBOT_ID || process.env.OPEN_DEV_BOT_ID || '659523613');
+				const botUserId = botId();
 				const actualType = userId === botUserId ? 'bot' : 'user';
 				if (actualType !== oauthRequest.type) {
 					return res.status(409).json({
 						error: `Wrong Twitch account: this was a ${oauthRequest.type} signup, but Twitch authorized the ${actualType} account (${username}). Switch Twitch accounts and try again. No token was saved.`,
 					});
+				}
+				if (actualType === 'user' && TokenModel.find({}, 'user_id').execSync()
+					.some(t => t.user_id?.trim() && t.user_id !== botUserId && t.user_id !== userId)) {
+					return res.status(409).json({ error: 'Sign out the existing broadcaster before connecting another. No token was saved.' });
 				}
 				const broadcaster_type = typeof twitchUser.broadcaster_type === 'string' && twitchUser.broadcaster_type
 					? twitchUser.broadcaster_type : 'streamer';
@@ -1366,14 +1385,9 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 				await (await import('../auth/authProvider')).reloadUserToken(userId);
 				logger.info('Token Updated for user:', userId, 'login:', username, 'scopes:', tokenDoc.scope);
 
-				// Try to dynamically join the chat client to the newly registered user's channel
-				if (isIntegrationEnabled('ENABLE_CHAT')) {
-					try {
-						const { joinChannel } = await import('../chat');
-						void joinChannel(username).catch((e) => logger.warn('Failed to join new channel after signup', e));
-					} catch (e) {
-						logger.warn('Dynamic joinChannel import failed', e);
-					}
+				// Only the broadcaster is a chat target. A bot sign-in supplies credentials.
+				if (actualType === 'user' && isIntegrationEnabled('ENABLE_CHAT')) {
+					await import('../chat').then(chat => chat.joinChannel(username)).catch(e => logger.warn('Could not join broadcaster after signup', e));
 				}
 
 				return res.json({

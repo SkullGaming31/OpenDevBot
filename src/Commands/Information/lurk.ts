@@ -15,7 +15,6 @@ const lurk: Command = {
 		const chatClient = await getChatClient();
 		let shouldReportStatus = false;
 		try {
-			if (channel !== 'canadiendragon') return;
 			logger.debug('hit this point');
 			const toggle = args.shift();
 			const message = args.join(' ');

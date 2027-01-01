@@ -62,7 +62,7 @@ async function saveViewer(viewer: Viewer, now: number) {
 	viewer.since = now;
 	await UserModel.findOneAndUpdate(
 		{ id: viewer.id, channelId: viewer.channelId },
-		{ $inc: { watchTime: elapsed }, $set: { username: viewer.login }, $setOnInsert: { roles: 'User' } },
+		{ $inc: { watchTime: elapsed }, $set: { username: viewer.login, lastSeen: now }, $setOnInsert: { roles: 'User' } },
 		{ upsert: true }
 	);
 }
@@ -285,10 +285,15 @@ async function initializeClient(): Promise<void> {
 
 	const run = commandRunner(chatClient, userApiClient, commands, getEditors);
 	const filter = moderationFilter();
-	const tick = timerRunner(chatClient, userApiClient, () => chatClient === chatClientInstance ? broadcasterInfo[0] : undefined);
+	const tick = timerRunner(chatClient, userApiClient, () => {
+		const target = broadcasterInfo[0];
+		return target && chatClient === chatClientInstance && joinedChannels.has(channelKey(target.name)) ? target : undefined;
+	});
 	void tick();
 	customTimer = setInterval(() => void tick(), 10000);
 	const commandHandler = async (channel: string, user: string, text: string, msg: ChatMessage) => {
+		const active = broadcasterInfo[0];
+		if (!active || channelKey(channel) !== channelKey(active.name) || (msg.channelId && msg.channelId !== active.id)) return;
 
 		// Emit a monitor event for the dashboard UI (if connected)
 		try { broadcast('chat:message', { channel, user, text, id: msg.id, displayName: msg.userInfo?.displayName }); } catch (e) { logger.debug('broadcast failed', e); }
@@ -405,7 +410,7 @@ async function initializeClient(): Promise<void> {
 					const broadcaster = broadcasterInfo[0];
 					if (!readSettings().config.social || !broadcaster?.id || !broadcaster.name) return;
 					const streamer = await userApiClient.streams.getStreamByUserId(broadcaster.id);
-					if (streamer !== null) {
+					if (streamer !== null && broadcaster === broadcasterInfo[0] && joinedChannels.has(channelKey(broadcaster.name))) {
 						const message = timerMessages[randomInt(timerMessages.length)];
 						await chatClient.say(broadcaster.name, message);
 					}
@@ -484,7 +489,7 @@ export async function getChatClient(): Promise<ChatClient> {
 async function openChatClient(): Promise<ChatClient> {
 	const api = await getUserApi();
 	const auth = await getChatAuthProvider();
-	const usernames = await getUsernamesFromDatabase();
+	const [username] = await getUsernamesFromDatabase();
 	const client = new TwitchChatClient(auth, []);
 	const moderatorChecks = new Set<string>();
 	const streams = new Map<string, Promise<boolean>>();
@@ -500,8 +505,8 @@ async function openChatClient(): Promise<ChatClient> {
 	}
 
 	client.onJoin(async (channel, user) => {
-		const broadcaster = broadcasterInfo.find(info => channelKey(info.name) === channelKey(channel));
-		if (!broadcaster || client !== chatClientInstance) return;
+		const broadcaster = broadcasterInfo[0];
+		if (!broadcaster || channelKey(channel) !== channelKey(broadcaster.name) || client !== chatClientInstance) return;
 		const channelId = broadcaster.id;
 		if (user.toLowerCase() === 'opendevbot') {
 			if (moderatorChecks.has(channelId)) return;
@@ -574,9 +579,8 @@ async function openChatClient(): Promise<ChatClient> {
 	periodicSaveIntervalId = setInterval(() => {
 		void saveWatchTimes().catch(error => logger.error('Watch time update failed', error));
 	}, PERIODIC_SAVE_INTERVAL);
-	for (const username of usernames) {
-		const normalized = channelKey(username.trim());
-		if (!normalized || normalized === 'opendevbot' || normalized === String(openDevBotID)) continue;
+	const normalized = channelKey(username?.trim() || '');
+	if (normalized && normalized !== 'opendevbot' && normalized !== String(openDevBotID)) {
 		joinedChannels.add(normalized);
 		const timer = setTimeout(() => {
 			joinTimers.delete(timer);
@@ -697,28 +701,17 @@ export async function partChannel(username: string): Promise<void> {
  * @param username Twitch login name (without #)
  */
 export async function joinChannel(username: string): Promise<void> {
-	try {
-		if (!username) return;
-		const client = await getChatClient();
-		if (!client) {
-			logger.warn('joinChannel: chat client not available');
-			return;
-		}
-		const normalized = username.startsWith('#') ? username.slice(1) : username;
-		if (normalized.toLowerCase() === 'opendevbot') return;
-		await client.join(normalized);
-		// track joined channel locally
-		try { joinedChannels.add(normalized); } catch (e) { logger.debug('joinedChannels.add failed (dynamic)', e); }
-		if (process.env.ENVIRONMENT === 'dev') logger.info(`Dynamically joined channel: ${normalized}`);
-	} catch (err: unknown) {
-		if (err instanceof Error) {
-			if (err.message.includes('Already joined')) {
-				logger.info('joinChannel: already joined', username);
-				return;
-			}
-			// logger.error('joinChannel failed for', username, err as Error);
-		}
+	const normalized = channelKey(username.trim());
+	const [saved] = await getUsernamesFromDatabase();
+	if (!saved || normalized !== channelKey(saved)) throw new RangeError('Only the configured broadcaster can be joined');
+	if (!broadcasterInfo[0] || channelKey(broadcasterInfo[0].name) !== normalized) {
+		await (await import('./util/constants')).initializeConstants();
 	}
+	if (!broadcasterInfo[0] || channelKey(broadcasterInfo[0].name) !== normalized) throw new RangeError('Broadcaster changed. Reload first.');
+	const client = await getChatClient();
+	if (joinedChannels.has(normalized)) return;
+	await client.join(normalized);
+	joinedChannels.add(normalized);
 }
 
 // username/token DB access lives in src/database/tokenStore.ts

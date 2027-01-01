@@ -103,20 +103,17 @@ describe('chat lifecycle and message handling', () => {
 		expect(chatClient.join).not.toHaveBeenCalledWith('OpenDevBot');
 	});
 
-	test('normalizes dynamic channel joins and ignores the bot channel and duplicate joins', async () => {
+	test('only allows the configured broadcaster and rejects other channels before joining', async () => {
 		const { getChatClient, joinChannel, joinedChannels } = await import('../src/chat');
 		await getChatClient();
-
-		await joinChannel('#NewChannel');
-		expect(chatClient.join).toHaveBeenCalledWith('NewChannel');
-		expect(joinedChannels.has('NewChannel')).toBe(true);
-
-		await joinChannel('OpenDevBot');
+		await expect(joinChannel('#NewChannel')).rejects.toThrow('configured broadcaster');
+		await expect(joinChannel('OpenDevBot')).rejects.toThrow('configured broadcaster');
+		expect(chatClient.join).not.toHaveBeenCalled();
+		joinedChannels.clear();
+		await joinChannel('#FirstChannel');
+		await joinChannel('firstchannel');
 		expect(chatClient.join).toHaveBeenCalledTimes(1);
-
-		chatClient.join.mockRejectedValueOnce(new Error('Already joined'));
-		await expect(joinChannel('NewChannel')).resolves.toBeUndefined();
-		expect(joinedChannels.has('NewChannel')).toBe(true);
+		expect(chatClient.join).toHaveBeenCalledWith('firstchannel');
 	});
 
 	test('message handler broadcasts, removes a chatter from lurk, and answers a mentioned saved lurk message', async () => {
@@ -137,10 +134,10 @@ describe('chat lifecycle and message handling', () => {
 				isBroadcaster: false,
 			},
 		};
-		await chatClient.handlers.message('#canadiendragon', 'Chatter', 'hello @lurker', msg);
+		await chatClient.handlers.message('#firstchannel', 'Chatter', 'hello @lurker', msg);
 
 		expect(broadcast).toHaveBeenCalledWith('chat:message', {
-			channel: '#canadiendragon',
+			channel: '#firstchannel',
 			user: 'Chatter',
 			text: 'hello @lurker',
 			id: 'msg-1',
@@ -148,8 +145,8 @@ describe('chat lifecycle and message handling', () => {
 		});
 		expect(lurkingUsers.has('Chatter')).toBe(false);
 		expect(LurkMessageModel.deleteOne).toHaveBeenCalledWith({ id: 'user-1' });
-		expect(chatClient.say).toHaveBeenNthCalledWith(1, '#canadiendragon', 'Chatter is no longer lurking');
-		expect(chatClient.say).toHaveBeenNthCalledWith(2, '#canadiendragon', "Chatter, lurker's lurk message: back soon");
+		expect(chatClient.say).toHaveBeenNthCalledWith(1, '#firstchannel', 'Chatter is no longer lurking');
+		expect(chatClient.say).toHaveBeenNthCalledWith(2, '#firstchannel', "Chatter, lurker's lurk message: back soon");
 	});
 
 	test("100 repeated lookups should leave one periodic save and none after shutdown", async () => {
@@ -237,15 +234,18 @@ describe('chat lifecycle and message handling', () => {
 		await jest.advanceTimersByTimeAsync(60000);
 		expect((creditWallet as jest.Mock).mock.calls.map(x => x[0])).toEqual(["72"]);
 	});
-	test("one viewer in a second channel records time against that channel", async () => {
+	test("unexpected channel joins and messages do not trigger tracking or commands", async () => {
 		usernames = [];
 		const { broadcasterInfo } = await import("../src/util/constants");
 		broadcasterInfo.push({ ...broadcasterInfo[0], id: "2222", name: "other" });
 		userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: "stream" });
-		const { getChatClient } = await import("../src/chat");
-		await getChatClient();
+		const { initializeChat } = await import("../src/chat");
+		await initializeChat();
 		await chatClient.handlers.join("other", "viewer");
-		expect(userApiClient.streams.getStreamByUserId).toHaveBeenCalledWith("2222");
+		expect(userApiClient.streams.getStreamByUserId).not.toHaveBeenCalled();
+		await chatClient.handlers.message('other', 'viewer', '!hello', { channelId: '2222' });
+		await chatClient.handlers.message('firstchannel', 'viewer', '!hello', { channelId: '2222' });
+		expect(broadcast).not.toHaveBeenCalled();
 	});
 	test("one viewer after 50 client lookups should reuse the joined viewer identity", async () => {
 		process.env.ENVIRONMENT = "prod";

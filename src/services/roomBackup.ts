@@ -5,7 +5,7 @@ import { exceedsChatLimit } from '../twitch/chatLimits';
 type Row = Record<string, unknown>;
 const fields = {
 	FollowMessage: '_id broadcasterName name gameId messages',
-	Users: '_id id username channelId roles balance lastBegTime challengedUser duelChallengeAccepted inventory watchTime',
+	Users: '_id id username channelId roles balance lastBegTime challengedUser duelChallengeAccepted inventory watchTime lastSeen',
 	BankAccount: '_id userId username balance createdAt updatedAt',
 	DashboardSettings: '_id monitor quickButtons revision economy createdAt updatedAt',
 };
@@ -78,7 +78,7 @@ export function validateBackup(data: RoomBackup): RoomBackup {
 				}
 				if (key === 'messages') requireValid(Array.isArray(v) && v.every(text), 'Invalid follow replies');
 				else if (key === 'inventory') requireValid(Array.isArray(v) && v.every(text), 'Invalid inventory');
-				else if (key === 'balance' || key === 'watchTime') requireValid(amount(v), 'Invalid viewer amount');
+				else if (key === 'balance' || key === 'watchTime' || key === 'lastSeen') requireValid(amount(v), 'Invalid viewer amount');
 				else if (key === 'duelChallengeAccepted') requireValid(typeof v === 'boolean', 'Invalid challenge');
 				else requireValid(typeof v === 'string', 'Invalid ' + key);
 				clean[key] = v;

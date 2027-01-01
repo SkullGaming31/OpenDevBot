@@ -74,10 +74,9 @@ bits:read channel:edit:commercial channel:manage:broadcast channel:manage:polls 
 
 <!-- [![Product Name Screen Shot][product-screenshot]](https://example.com) -->
 
-OpenDevBot is a personal Twitch chatbot intended for a single broadcaster. It can
-join multiple chat channels, but some features use the first configured
-broadcaster or hard-coded channel details, so independent multi-channel operation
-is not currently supported.
+OpenDevBot is a single-channel Twitch chatbot. Connect one broadcaster and a
+separate bot account. The broadcaster determines the chat destination, viewer
+profiles, rewards and EventSub registrations. See [Twitch account setup](docs/control-room-management.md#twitch-accounts).
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 

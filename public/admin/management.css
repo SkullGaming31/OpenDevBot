@@ -64,3 +64,4 @@ main.room { display: block; max-width: 1100px; }
 .room .command-preview ol { margin-bottom: 0; line-height: 1.6; padding-left: 22px; }
 .room .command-alternative { margin-top: 14px; }
 .room .command-alternative button { margin-top: 6px; }
+.viewer-entry { padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

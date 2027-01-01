@@ -36,7 +36,7 @@ describe('createApp callback', () => {
 			_id: 'token-id'
 		}));
 		class MockTokenModel {}
-		Object.assign(MockTokenModel, { findOneAndUpdate });
+		Object.assign(MockTokenModel, { find: () => ({ execSync: () => [] }), findOneAndUpdate });
 
 		jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: MockTokenModel }));
 
@@ -64,7 +64,7 @@ describe('createApp callback', () => {
 
 		const findOneAndUpdate = jest.fn();
 		class MockTokenModel {}
-		Object.assign(MockTokenModel, { findOneAndUpdate });
+		Object.assign(MockTokenModel, { find: () => ({ execSync: () => [] }), findOneAndUpdate });
 		jest.doMock('../src/database/models/tokenModel', () => ({ TokenModel: MockTokenModel }));
 
 		const createApp = (await import('../src/util/createApp')).default;
