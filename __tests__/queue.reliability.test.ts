@@ -12,6 +12,8 @@ beforeEach(() => {
 		ENVIRONMENT: "dev",
 		DISCORD_WEBHOOK_DRY_RUN: "false",
 		DISCORD_WEBHOOK_RATE_MS: "1",
+		DEV_DISCORD_TWITCH_ACTIVITY_ID: "example",
+		DEV_DISCORD_TWITCH_ACTIVITY_TOKEN: "fake",
 	});
 	mockSend.mockClear();
 });
@@ -46,6 +48,7 @@ test("runtime requeue dispatches the failed item", async () => {
 test("fresh enqueue completes through the mock worker", async () => {
 	const q = await import("../src/Discord/webhookQueue");
 	await q.enqueueWebhook("example", "fake", { content: "simulated" });
+	expect(q.activityWebhookHealth()).toMatchObject({ configured: true, paused: false, last: { success: true }, failures: 0 });
 	expect(mockSend).toHaveBeenCalledTimes(1);
 	q.clearWebhookCache();
 });
@@ -62,6 +65,7 @@ test('a rejected restored send records one failure and leaves dry runs alone', a
 		await q.initializeWebhookQueue();
 		await jest.advanceTimersByTimeAsync(100);
 		expect(mockSend).toHaveBeenCalledTimes(1);
+		expect(q.activityWebhookHealth()).toMatchObject({ last: { success: false }, failures: 1 });
 		expect(await Queue.findOne({ status: 'failed' })).toMatchObject({ attempts: 1 });
 		expect(await Queue.countDocuments({ dryRun: true, status: 'pending' })).toBe(1);
 	} finally {

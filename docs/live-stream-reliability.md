@@ -1,5 +1,21 @@
 # Live stream reliability test report
 
+## Repeatable integration checks
+
+1. Run `npm run test:stream` for offline stress and Control Room tests. These simulate failures and use disposable data.
+2. Run `npm run check:live` for read-only Twitch token validation and Discord activity webhook lookup. It defaults to the Windows development profile. For another profile use `npm run check:live -- "path/to/opendevbot.sqlite"`. A 401 can mean an expired token. Check again after normal bot authentication refreshes it. This check does not refresh tokens or post messages.
+3. Use a separate IRC client with the bot identity and the configured broadcaster. Confirm the bot's own JOIN, disconnect only the test socket and confirm a second JOIN after reconnect. Keep normal automation off in the test client.
+4. Before public delivery, notify the broadcaster of the targets and message count. Check stream status. Use a unique `[TEST]` label and run ID on every message. Verify Twitch delivery with a second observer and Discord delivery by reading back the returned message. Check for duplicates and unintended mentions.
+5. Exercise aliases, permissions, timers and cooldowns with temporary rules in an isolated profile. Simulate moderation, rewards and EventSub replays against disposable viewers. Never issue real penalties or spend viewer funds for a test. Stop test clients and verify the original configuration is unchanged.
+
+## January 1, 2027 delivery check
+
+With the configured broadcaster offline, run `mycwef5s` used in-memory settings and two independent Twitch IRC connections. The observer received exactly three labelled messages in order during the check. The custom command replied once, the immediate alias attempt hit the shared cooldown, and the alias replied after reconnect and cooldown expiry. Two overlapping checks at the one-minute deadline produced one timer message.
+
+The Discord activity queue delivered one labelled post. Webhook readback matched the content and simulated follow embed with zero mentions. The 29 offline tests also passed. Command inputs and the follow were simulated. This run did not validate incoming viewer commands, a real EventSub follow, or long-term connection stability.
+
+## Historical baseline
+
 December 29, 2026 · OpenDevBot 0.9.3 development build · Node 24.12.0 on Windows
 
 ## Verification after repairs

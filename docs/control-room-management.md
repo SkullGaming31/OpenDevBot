@@ -29,6 +29,17 @@ With !welcome @sam the target is sam. Other variables include {user}, {count}, {
 | Economy Rules | Change live chatter credits, Check In redemption rewards and !gamble bounds, win chance and gross payout multiplier. A maximum wager of zero removes the ceiling. Rules apply to future actions. |
 | Backup and Restore | Save a new JSON file or choose an existing trusted file to restore. |
 
+## Connection Health
+
+Open **Settings → Connection Health** to see the current desktop session. The page refreshes every ten seconds while visible. **Reload** takes a fresh reading. Opening this page does not start integrations or send messages.
+
+- **Twitch IRC** shows the current chat connection and disconnect count. **EventSub** counts open sockets that received a Twitch welcome. A connected socket alone cannot confirm every event subscription.
+- **Discord activity** shows the latest activity webhook send in this session and consecutive failures. No attempts means delivery is untested. Paused includes dry-run mode.
+- **SQLite** checks whether the desktop can read account metadata. This is a read check, not a full database integrity scan.
+- **Twitch authorization** estimates expiry from stored timestamps. Due soon means 15 minutes or less. A saved token can expire between requests and renew automatically on the next authenticated request.
+- **Desktop resources** totals CPU and working-set memory across Electron processes. Shared memory can count more than once. The heap figure covers the main process only.
+- **Recent warnings and errors** groups up to ten issues from the latest 500 log entries by likely source. Use **Open logs** for details. See **Session Analytics** for longer-term trends.
+
 ## Economy Rules
 
 Open **Settings → Economy Rules**, enter whole numbers and click **Save changes**. The rules apply to future rewards and wagers across configured channels. Saving leaves existing wallet and bank balances unchanged. The defaults below are the starting values. Your dashboard shows the current values.
@@ -47,6 +58,16 @@ The bot checks the chatter list every 60 seconds in normal operation and every 3
 **Example** — A viewer with 500 in their wallet sends `!gamble 100`. The bot deducts 100 first. With the default rules, a win credits 200 and leaves **600** in the wallet, a net gain of 100. A loss leaves **400**. Bank funds stay untouched.
 
 Wager limits also apply to `!gamble all` and percentage wagers. The bot rejects out-of-range wagers before deducting funds. To change the command’s cooldown or disable it, open **Commands → Built-in Commands** and select `gamble`.
+
+## Automatic backups
+
+Open **Settings → Backup and Restore** in the desktop app. By default, the app saves a backup at startup, every six hours while running, and on normal shutdown. A crash or forced exit can skip the shutdown backup.
+
+Use **Save schedule** to change the interval (1–168 whole hours), retention (1–100 files, default 10), or startup and shutdown options. Saving restarts the interval. Disabling automatic backups leaves existing files in place. These preferences stay with the local installation when you restore viewer data.
+
+Use **Open backup folder** to find the `automatic-backups` directory under Electron user data. **Reload** refreshes the history and discards unsaved edits. Each row lists the time, trigger, file size, viewer count and number of saved command rules. Choose **Restore** or **Delete** and review the confirmation prompt. Deletion is permanent.
+
+The app verifies each write before publishing it and checks the file checksum and contents before restoring. Keep the original file names. A failed check disables restore from history. Retention runs after a successful automatic backup and leaves manual exports, recovery copies and damaged backups alone. Keep a separate manual copy on another drive for protection against drive failure.
 
 ## Backup safety
 

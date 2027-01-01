@@ -10,6 +10,15 @@ interface LogEntry {
 
 const RING_BUFFER_SIZE = 500;
 const ringBuffer: LogEntry[] = [];
+export function recentIssues() {
+	return ringBuffer.filter(entry => entry.level === 'warn' || entry.level === 'error').slice(-10).reverse()
+		.map(({ level, timestamp, message }) => ({
+			level, timestamp,
+			source: /eventsub/i.test(message) ? 'EventSub' : /discord|webhook/i.test(message) ? 'Discord' :
+				/irc|chat/i.test(message) ? 'Chat' : /sqlite|database/i.test(message) ? 'Database' :
+					/oauth|token/i.test(message) ? 'Authentication' : /backup/i.test(message) ? 'Backup' : 'Application',
+		}));
+}
 const logsWindows = new Set<BrowserWindow>();
 
 // Keep a bounded recent history so a newly opened logs window can be populated

@@ -25,6 +25,7 @@ madge-orphans.json
 /archive/
 QA-REPORT.md
 /scripts/*
+!/scripts/check-live-access.js
 !/scripts/check-release-contents.js
 !/scripts/check-offline-render.js
 !/scripts/smoke-windows-release.ps1

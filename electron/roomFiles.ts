@@ -1,8 +1,24 @@
-import { app, dialog, ipcMain } from 'electron';
+import { app, dialog, ipcMain, shell } from 'electron';
 import { promises as fs, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exportRoom, restoreRoom, validateBackup } from '../src/services/roomBackup';
+
+import { AutomaticBackups, backupDefaults } from './automaticBackups';
+import logger from '../src/util/logger';
+import { databaseHealth, resourceHealth } from './connectionHealth';
+
+const prepare = async () => (await import('../src/chat')).ensureCommandCatalog();
+let backups: AutomaticBackups;
+
+export async function startBackups() {
+	backups = new AutomaticBackups(app.getPath('userData'), prepare, message => logger.warn('Automatic backup: ' + message));
+	await backups.start();
+}
+
+export async function stopBackups() {
+	await backups?.stop();
+}
 
 export async function recentSessions(directory: string) {
 	const files = (await fs.readdir(directory)).filter(name => name.endsWith('.jsonl')).sort().reverse().slice(0, 20);
@@ -27,15 +43,47 @@ export async function recentSessions(directory: string) {
 
 export function registerRoomFiles() {
 	const dashboard = pathToFileURL(path.resolve(__dirname, '../../public/admin/dashboard.html')).href;
-	let busy = false;
-	ipcMain.handle('room:files', async (event, action: string) => {
+	ipcMain.handle('room:files', async (event, action: string, input: string | typeof backupDefaults) => {
 		if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== dashboard) throw new Error('Dashboard only');
 		const root = app.getPath('userData');
+		if (action === 'health') {
+			const chat = await import('../src/chat');
+			const events = await import('../src/EventSubEvents');
+			const { activityWebhookHealth } = await import('../src/Discord/webhookQueue');
+			const { recentIssues } = await import('./logsBridge');
+			const enabled = (key: string) => process.env.ENVIRONMENT !== 'test' && process.env[key]?.trim().toLowerCase() === 'true';
+			return {
+				at: Date.now(),
+				chat: { enabled: enabled('ENABLE_CHAT'), connected: !!chat.getExistingChatClient()?.isConnected, drops: chat.getChatDisconnectCount() },
+				events: { enabled: enabled('ENABLE_EVENTSUB'), ...events.getEventSubSocketHealth(), drops: events.getEventSubDisconnectCount() },
+				discord: activityWebhookHealth(), database: databaseHealth(),
+				resources: resourceHealth(app.getAppMetrics()), issues: recentIssues(),
+			};
+		}
 		if (action === 'sessions') return recentSessions(path.join(root, 'logs', 'sessions'));
-		if (busy) throw new Error('Another backup operation is running');
-		busy = true;
-		try {
-			await (await import('../src/chat')).ensureCommandCatalog();
+		if (!backups) throw new Error('Backup service unavailable');
+		return backups.exclusive(async () => {
+			if (action === 'configure' && typeof input === 'object') {
+				await backups.configure(input);
+				return 'Backup settings saved.';
+			}
+			if (action === 'folder') {
+				await fs.mkdir(backups.folder, { recursive: true });
+				const error = await shell.openPath(backups.folder);
+				if (error) throw new Error(error);
+				return;
+			}
+			if (action === 'delete' && typeof input === 'string') {
+				const choice = await dialog.showMessageBox({
+					type: 'warning', buttons: ['Cancel', 'Delete'], defaultId: 0, cancelId: 0,
+					message: 'Permanently delete this automatic backup?', detail: input,
+				});
+				if (choice.response !== 1) return;
+				await backups.remove(input);
+				return 'Backup deleted.';
+			}
+			await prepare();
+			if (action === 'status') return backups.status();
 			const filters = [{ name: 'OpenDevBot backup', extensions: ['json'] }];
 			const filename = 'OpenDevBot-' + new Date().toISOString().replace(/:/g, '-') + '.json';
 			if (action === 'export') {
@@ -44,10 +92,15 @@ export function registerRoomFiles() {
 				await fs.writeFile(result.filePath, JSON.stringify(exportRoom()), { flag: 'wx', mode: 0o600 });
 				return 'Backup saved.';
 			}
-			if (action !== 'restore') throw new Error('Unknown operation');
-			const result = await dialog.showOpenDialog({ filters, properties: ['openFile'] });
-			if (result.canceled) return;
-			const backup = validateBackup(JSON.parse(await fs.readFile(result.filePaths[0], 'utf8')));
+			let backup;
+			if (action === 'restoreAuto' && typeof input === 'string') {
+				backup = await backups.read(input);
+			} else {
+				if (action !== 'restore') throw new Error('Unknown operation');
+				const result = await dialog.showOpenDialog({ filters, properties: ['openFile'] });
+				if (result.canceled) return;
+				backup = validateBackup(JSON.parse(await fs.readFile(result.filePaths[0], 'utf8')));
+			}
 			const choice = await dialog.showMessageBox({
 				type: 'warning', buttons: ['Cancel', 'Restore'], defaultId: 0, cancelId: 0,
 				message: 'Replace current settings, viewer profiles, inventory and balances?',
@@ -62,6 +115,6 @@ export function registerRoomFiles() {
 			writeFileSync(recovery, JSON.stringify(exportRoom()), { flag: 'wx', mode: 0o600 });
 			restoreRoom(backup);
 			return 'Restored. Recovery copy: ' + recovery;
-		} finally { busy = false; }
+		});
 	});
 }

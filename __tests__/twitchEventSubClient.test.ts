@@ -5,6 +5,7 @@ import logger from '../src/util/logger';
 type MockSocketEvent = { data?: string; code?: number };
 
 class FakeWebSocket {
+	readyState = 1;
 	static instances: FakeWebSocket[] = [];
 	readonly listeners = new Map<string, Array<(event: MockSocketEvent) => void>>();
 	readonly url: string;
@@ -80,6 +81,7 @@ describe('native Twitch EventSub client', () => {
 		});
 		listener.start();
 		const socket = FakeWebSocket.instances[0];
+		expect(listener.socketHealth).toEqual({ total: 1, connected: 0 });
 		socket.emit('message', {
 			data: JSON.stringify({
 				metadata: { message_type: 'session_welcome' },
@@ -88,6 +90,7 @@ describe('native Twitch EventSub client', () => {
 		});
 		await new Promise<void>(resolve => setImmediate(resolve));
 
+		expect(listener.socketHealth).toEqual({ total: 1, connected: 1 });
 		expect(api.createEventSubSubscription).toHaveBeenCalledWith({
 			type: 'channel.cheer',
 			version: '1',
@@ -121,6 +124,7 @@ describe('native Twitch EventSub client', () => {
 		await new Promise<void>(resolve => setImmediate(resolve));
 		expect(onCheer).toHaveBeenCalledWith(expect.objectContaining({ id: '42', displayName: 'Viewer' }), 100, 'cheer message');
 		listener.stop();
+		expect(listener.socketHealth.connected).toBe(0);
 	});
 
 	test('dispatches Twitch custom reward redemption notifications with the documented fields', async () => {

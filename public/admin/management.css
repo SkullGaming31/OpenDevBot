@@ -52,3 +52,10 @@ main.room { display: block; max-width: 1100px; }
   .room-list { max-height:170px; }
   .room-card { padding:14px; }
 }
+.room .backup-entry { border-top: 1px solid var(--line); padding: 14px 0; font-size: 14px; line-height: 1.6; }
+.room .service-health { align-items: stretch; }
+.room .service-health .room-card { margin: 0; padding: 18px; }
+.service-health strong { display: flex; align-items: center; gap: 9px; margin: 10px 0; font-size: 17px; }
+.service-health .status-dot { flex-shrink: 0; }
+.room .health-issue { border-top: 1px solid var(--line); padding: 12px 0; font-size: 14px; }
+.room .health-issue:first-of-type { margin-top: 16px; }

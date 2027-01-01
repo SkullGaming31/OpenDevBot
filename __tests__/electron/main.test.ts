@@ -67,6 +67,7 @@ describe('Electron startup integration flags', () => {
 		}));
 		jest.doMock('../../electron/sessionMonitor', () => ({ startSessionMonitor: mockStartMonitor }));
 		jest.doMock('../../electron/adminProxy', () => ({ registerAdminProxy: jest.fn() }));
+		jest.doMock('../../electron/roomFiles', () => ({ startBackups: jest.fn(), stopBackups: jest.fn() }));
 		jest.doMock('../../electron/twitchSignup', () => ({ registerTwitchSignupHandler: jest.fn() }));
 		jest.doMock('../../electron/logsBridge', () => ({ registerLogsBridge: jest.fn() }));
 		jest.doMock('../../src/util/constants', () => ({ initializeConstants: mockConstants }));

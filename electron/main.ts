@@ -16,6 +16,7 @@ config({
 });
 
 import createApp from '../src/util/createApp';
+import { startBackups, stopBackups } from './roomFiles';
 import { openSqliteDatabase } from '../src/database/sqliteConnection';
 import { initializeWebhookQueue } from '../src/Discord/webhookQueue';
 import logger, { flushLogs, setApplicationLogFile, setErrorLogFile } from '../src/util/logger';
@@ -86,6 +87,7 @@ async function bootstrap(): Promise<void> {
 
 	initMonitoring();
 	openSqliteDatabase(path.join(app.getPath('userData'), 'opendevbot.sqlite'));
+	await startBackups();
 	await initializeWebhookQueue();
 
 	if (process.env.RESET_INJURIES === 'true') {
@@ -250,6 +252,7 @@ app.on('before-quit', (event) => {
 			['EventSub retry worker', stopRetryWorker],
 			['EventSub listener', shutdownTwitchEventSub],
 			['chat client', shutdownChat],
+			['automatic backups', stopBackups],
 			['session monitor', async () => { await stopSessionMonitor?.(); }],
 			['log files', flushLogs],
 		];
