@@ -112,7 +112,7 @@ async function loadCommands(commandsDir: string, commands: Record<string, Comman
 		const command = loaded.default;
 		// Set the name property within the command object if it's not already set
 		command.name = command.name || name;
-		registerBuiltin(command);
+		registerBuiltin(command, path.basename(commandsDir));
 		commands[command.name.toLowerCase()] = command; // Register the command with its name
 		registerCommand(command, name);
 	}

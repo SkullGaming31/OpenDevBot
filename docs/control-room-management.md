@@ -11,6 +11,16 @@ Open the desktop dashboard. Changes apply to the bot across its configured chann
 
 Edit aliases in either command editor. Aliases share their command's cooldowns and usage count. User cooldowns apply per viewer and global cooldowns apply to the channel. Times are in seconds, including fractional seconds for existing millisecond defaults.
 
+Search names, aliases, descriptions or reply text. Combine category, status and audience filters to narrow the saved list. **Clear filters** shows everything again. Built-in categories come from the command folders. Custom commands accept a category of up to 32 characters.
+
+### Custom command tools
+
+- **Add response** offers up to five replies per command. The bot randomly selects one per use, so consecutive replies can repeat. Each template must fit on one line within 450 UTF-8 bytes. All variations share cooldowns and a usage count.
+- **Preview replies** renders every variation using sample names and stream data. It does not post to Twitch, call Twitch APIs, change usage counts or start cooldowns.
+- **Duplicate** copies the draft and its access settings to a new name with no aliases. Review the copy before saving. Save changes to the original first if you want to keep them.
+- **Export saved version** writes one custom command to a new JSON file. It includes the response text, aliases, category and rules. Check the text for private information before sharing.
+- **Import command** loads one exported JSON file (up to 32 KiB) as a new draft. Review its audience and enabled state, resolve name or alias conflicts, then select **Save command**. It cannot overwrite an existing command by ID.
+
 Use **Custom Commands → New from template** for Space Engineers, Warframe (about, lore or mastery rank), or GTA (Jimmy Jackson or Eugene Dixon). Review the suggested name and message, then save to activate it. Space Engineers includes the alias !se and a 30-second cooldown. Existing overrides for the retired commands become disabled custom commands for review. The Warframe API lookup and whispers are retired.
 
 Try a custom command named welcome with the response below.

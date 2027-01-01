@@ -3,6 +3,8 @@ import { useInMemorySqliteDatabase } from './sqliteTestSetup';
 import { catalog, defaults, eventReply, readSettings, saveSettings, registerBuiltin, renderMessage, usage, Rule } from '../src/services/controlRoom';
 import { commandRunner, moderationFilter, timerRunner } from '../src/services/chatAutomation';
 import { exportRoom, restoreRoom } from '../src/services/roomBackup';
+import { exportCommand, importCommand, previewCommand } from '../src/services/commandFile';
+import crypto from 'node:crypto';
 import { getSqliteDatabase } from '../src/database/sqliteConnection';
 import { UserModel } from '../src/database/models/userModel';
 import Bank from '../src/database/models/bankAccount';
@@ -96,6 +98,50 @@ test('rejects a built-in collision, staff downgrade, invalid template and wager 
 	config.economy.minBet = 10;
 	config.economy.maxBet = 3;
 	expect(() => saveSettings(config, 0)).toThrow();
+	expect(readSettings().revision).toBe(0);
+});
+
+test('random replies use the selected variables and share counts across aliases', async () => {
+	const { run, live, say } = fixture();
+	const rule = { ...custom(), category: 'Games', response: 'Hi {user} {count}', alternatives: ['{game} {count}'] };
+	saveSettings({ ...defaults(), rules: [rule] }, 0);
+	const pick = jest.spyOn(crypto, 'randomInt').mockImplementationOnce(() => 1).mockImplementationOnce(() => 0);
+	live.mockResolvedValue({ gameName: 'Chess', startDate: new Date() });
+	await run('room', 'sam', '!hi', message());
+	await run('room', 'sam', '!hello', message());
+	expect(pick).toHaveBeenCalledWith(2);
+	expect(live).toHaveBeenCalledTimes(1);
+	expect(say.mock.calls).toEqual([['room', 'Chess 1'], ['room', 'Hi sam 2']]);
+	expect(exportRoom().config.rules).toEqual([rule]);
+});
+
+test('single command imports create fresh drafts without changing stored settings', () => {
+	const rule = { ...custom(), category: 'Games', alternatives: ['Hello {user}'], privateField: 'exclude' };
+	saveSettings({ ...defaults(), rules: [rule] }, 0);
+	const file = exportCommand(rule);
+	expect(file).not.toContain('exclude');
+	expect(file).not.toContain(rule.id);
+	const draft = importCommand(file);
+	expect(draft).toEqual({ ...readSettings().config.rules[0], id: expect.stringMatching(/^custom:/) });
+	expect(draft.id).not.toBe(rule.id);
+	expect(() => saveSettings({ ...defaults(), rules: [rule, draft] }, 1)).toThrow('duplicate');
+	expect(readSettings().revision).toBe(1);
+	expect(() => exportCommand({ ...rule, id: 'staff' })).toThrow();
+	expect(() => importCommand('{}')).toThrow();
+});
+
+test('invalid categories and alternative replies cannot be saved or imported', () => {
+	for (const change of [{ category: 'x'.repeat(33) }, { alternatives: [' '] }, { alternatives: ['line\nbreak'] },
+		{ alternatives: ['👋'.repeat(113)] }, { alternatives: Array(5).fill('reply') }]) {
+		const rule = { ...custom(), ...change };
+		expect(() => importCommand(exportCommand(rule))).toThrow();
+		expect(() => saveSettings({ ...defaults(), rules: [rule] }, 0)).toThrow();
+	}
+});
+
+test('preview renders sample values without writing usage or settings', () => {
+	expect(previewCommand(['Hi {user}', '{target} {count} {game}'])).toEqual(['Hi Alex', 'Sam 7 Chess']);
+	expect(usage()).toEqual([]);
 	expect(readSettings().revision).toBe(0);
 });
 
