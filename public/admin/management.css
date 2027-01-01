@@ -59,3 +59,8 @@ main.room { display: block; max-width: 1100px; }
 .service-health .status-dot { flex-shrink: 0; }
 .room .health-issue { border-top: 1px solid var(--line); padding: 12px 0; font-size: 14px; }
 .room .health-issue:first-of-type { margin-top: 16px; }
+.room .command-count { margin-top: 14px; }
+.room .command-preview { padding: 16px; background: var(--bg); border-radius: 10px; margin-top: 16px; overflow-wrap: anywhere; }
+.room .command-preview ol { margin-bottom: 0; line-height: 1.6; padding-left: 22px; }
+.room .command-alternative { margin-top: 14px; }
+.room .command-alternative button { margin-top: 6px; }

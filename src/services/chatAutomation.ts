@@ -37,7 +37,9 @@ export function commandRunner(client: TwitchChatClient, api: TwitchApiClient, co
 		// Reserve both slots before any asynchronous stream or viewer lookup.
 		if (rule.globalSeconds) cooldowns.set(key, now);
 		if (rule.userSeconds) cooldowns.set(individual, now);
-		const stream = rule.liveOnly || /\{(game|uptime)\}/.test(rule.response)
+		const replies = [rule.response, ...rule.alternatives ?? []];
+		const response = replies.length === 1 ? rule.response : replies[randomInt(replies.length)];
+		const stream = rule.liveOnly || /\{(game|uptime)\}/.test(response)
 			? await api.streams.getStreamByUserId(channelId) : null;
 		if (rule.liveOnly && !stream) {
 			for (const slot of [key, individual]) if (cooldowns.get(slot) === now) cooldowns.delete(slot);
@@ -49,12 +51,12 @@ export function commandRunner(client: TwitchChatClient, api: TwitchApiClient, co
 			return;
 		}
 		let randomViewer = user;
-		if (rule.response.includes('{randomViewer}')) {
+		if (response.includes('{randomViewer}')) {
 			const viewers = (await api.chat.getChatters(channelId, { limit: 100 })).data;
 			if (viewers.length) randomViewer = viewers[randomInt(viewers.length)].userName;
 		}
 		const minutes = stream ? Math.max(0, Math.floor((now - new Date(stream.startDate).getTime()) / 60000)) : 0;
-		await client.say(channel, renderMessage(rule.response, {
+		await client.say(channel, renderMessage(response, {
 			user, broadcaster: channel.replace(/^#/, ''), target: args.find(Boolean)?.replace(/^@/, '') || user,
 			count: countUse(rule.id), randomViewer, game: stream?.gameName || 'Offline',
 			uptime: stream ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm' : 'Offline',

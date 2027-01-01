@@ -7,6 +7,8 @@ import { exportRoom, restoreRoom, validateBackup } from '../src/services/roomBac
 import { AutomaticBackups, backupDefaults } from './automaticBackups';
 import logger from '../src/util/logger';
 import { databaseHealth, resourceHealth } from './connectionHealth';
+import { exportCommand, importCommand, previewCommand } from '../src/services/commandFile';
+import { readSettings } from '../src/services/controlRoom';
 
 const prepare = async () => (await import('../src/chat')).ensureCommandCatalog();
 let backups: AutomaticBackups;
@@ -43,6 +45,28 @@ export async function recentSessions(directory: string) {
 
 export function registerRoomFiles() {
 	const dashboard = pathToFileURL(path.resolve(__dirname, '../../public/admin/dashboard.html')).href;
+	ipcMain.handle('room:command', async (event, action: string, input: string | string[]) => {
+		if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== dashboard) throw new Error('Dashboard only');
+		if (action === 'preview' && Array.isArray(input)) return previewCommand(input);
+		const filters = [{ name: 'OpenDevBot command', extensions: ['json'] }];
+		if (action === 'import') {
+			const result = await dialog.showOpenDialog({ filters, properties: ['openFile'] });
+			if (result.canceled) return;
+			const file = result.filePaths[0];
+			const stat = await fs.stat(file);
+			if (!stat.isFile() || stat.size > 32768) throw new Error('Choose a command file of up to 32 KiB');
+			await prepare();
+			return importCommand(await fs.readFile(file, 'utf8'));
+		}
+		if (action !== 'export') throw new Error('Unknown command action');
+		const rule = readSettings().config.rules.find(r => r.id === input);
+		if (!rule) throw new Error('Save the command before exporting');
+		const text = exportCommand(rule);
+		const result = await dialog.showSaveDialog({ filters, defaultPath: 'command-' + rule.name + '.json' });
+		if (result.canceled || !result.filePath) return;
+		await fs.writeFile(result.filePath, text, { flag: 'wx', mode: 0o600 });
+		return true;
+	});
 	ipcMain.handle('room:files', async (event, action: string, input: string | typeof backupDefaults) => {
 		if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== dashboard) throw new Error('Dashboard only');
 		const root = app.getPath('userData');

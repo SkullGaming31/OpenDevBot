@@ -15,6 +15,8 @@ export interface Rule {
 	globalSeconds: number;
 	liveOnly: boolean;
 	response: string;
+	category?: string;
+	alternatives?: string[];
 }
 export interface Timer { message: string; minutes: number; liveOnly: boolean; enabled: boolean }
 export const eventKeys = ['follow', 'subscription', 'resub', 'gift', 'raid', 'bits'] as const;
@@ -32,13 +34,13 @@ export function defaults() {
 export type Config = ReturnType<typeof defaults>;
 const Settings = createSqliteModel<{ _id?: string; revision: number; config: Config }>('ControlRoom');
 export const catalog = new Map<string, Rule & { description: string; devOnly: boolean }>();
-export function registerBuiltin(command: Command) {
+export function registerBuiltin(command: Command, category = 'General') {
 	const id = command.name.toLowerCase();
 	catalog.set(id, {
 		id, name: id, aliases: [...new Set((command.aliases ?? []).map(a => a.toLowerCase()))].filter(a => a !== id),
 		enabled: true, permission: command.moderator ? 'staff' : 'everyone',
 		userSeconds: (command.cooldown || 0) / 1000, globalSeconds: 0, liveOnly: false,
-		response: '', description: command.description, devOnly: !!command.devOnly,
+		response: '', category, description: command.description, devOnly: !!command.devOnly,
 	});
 }
 
@@ -73,7 +75,17 @@ export function validateConfig(c: Config): Config {
 		requireValid([r.userSeconds, r.globalSeconds].every(n => Number.isFinite(n) && n >= 0 && n <= 86400), 'Cooldown must be 0–86400 seconds');
 		requireValid(line(r.response) && (base ? !r.response : r.response.trim()), 'Custom replies must be one line of 1–450 bytes');
 		const { id, name, aliases, enabled, permission, userSeconds, globalSeconds, liveOnly, response } = r;
-		return { id, name, aliases, enabled, permission, userSeconds, globalSeconds, liveOnly, response };
+		const rule: Rule = { id, name, aliases, enabled, permission, userSeconds, globalSeconds, liveOnly, response };
+		if (r.alternatives !== undefined) {
+			requireValid(!base && Array.isArray(r.alternatives) && r.alternatives.length <= 4 &&
+				r.alternatives.every(reply => line(reply) && reply.trim()), 'Use up to four additional one-line replies of 1–450 bytes each');
+			if (r.alternatives.length) rule.alternatives = [...r.alternatives];
+		}
+		if (!base && r.category !== undefined) {
+			requireValid(line(r.category) && r.category.length <= 32, 'Use a category of up to 32 characters');
+			if (r.category.trim()) rule.category = r.category.trim();
+		}
+		return rule;
 	});
 	for (const base of catalog.values()) {
 		if (ids.has(base.id)) continue;

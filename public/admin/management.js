@@ -43,12 +43,22 @@ window.Management = {
     let revision = 0, defaults;
     const all = computed(() => {
       const rules = config.value?.rules || [];
-      return builtins.value.map(b => rules.find(r => r.id === b.id) || b)
+      return builtins.value.map(b => ({ ...b, ...rules.find(r => r.id === b.id) }))
         .concat(rules.filter(r => r.id.startsWith('custom:'))).sort((a,b) => a.name.localeCompare(b.name));
     });
-    const list = computed(() => all.value.filter(r =>
-      custom === r.id.startsWith('custom:') &&
-      [r.name, ...r.aliases].some(n => n.includes(query.value.toLowerCase().replace(/^!/, '')))));
+    const category = ref(''), state = ref(''), audience = ref(''), previews = ref([]);
+    const collection = computed(() => all.value.filter(r => custom === r.id.startsWith('custom:')));
+    const categories = computed(() => [...new Set(collection.value.map(r => r.category || 'Uncategorized'))].sort());
+    const list = computed(() => collection.value.filter(r =>
+      (!category.value || (r.category || 'Uncategorized') === category.value) &&
+      (!state.value || (state.value === 'live' ? r.liveOnly : r.enabled === (state.value === 'on'))) &&
+      (!audience.value || r.permission === audience.value) &&
+      [r.name, ...r.aliases, r.description || '', r.response, ...(r.alternatives || [])]
+        .some(n => n.toLowerCase().includes(query.value.trim().toLowerCase().replace(/^!/, '')))));
+    function clearFilters() {
+      query.value = state.value = category.value = audience.value = '';
+    }
+    Vue.watch(draft, () => { previews.value = []; }, { deep: true });
     const base = computed(() => builtins.value.find(b => b.id === selected.value));
     const usage = computed(() => all.value.map(rule => ({ ...rule, ...stats.value.find(s => s.id === rule.id) }))
       .sort((a,b) => (b.uses || 0) - (a.uses || 0)));
@@ -56,11 +66,36 @@ window.Management = {
       error.value = '';
       selected.value = rule.id;
       draft.value = JSON.parse(JSON.stringify(rule));
+      if (custom) draft.value.alternatives ||= [];
       aliases.value = rule.aliases.join(', ');
     }
     function add() {
       edit({ id: 'custom:' + crypto.randomUUID(), name: '', aliases: [], response: '', enabled: true, liveOnly: false,
         userSeconds: 0, globalSeconds: 0, permission: 'everyone' });
+    }
+    function duplicate() {
+      const source = draft.value;
+      const taken = new Set(all.value.flatMap(r => [r.name, ...r.aliases]));
+      let n = 1, name;
+      do {
+        const suffix = n === 1 ? '-copy' : '-copy-' + n;
+        name = source.name.slice(0, 40 - suffix.length) + suffix;
+        n++;
+      } while (taken.has(name));
+      edit({ ...source, name, id: 'custom:' + crypto.randomUUID(), aliases: [] });
+    }
+    function commandAction(action) {
+      return task(async () => {
+        if (action === 'preview') {
+          previews.value = await api.command(action, [draft.value.response, ...draft.value.alternatives]);
+        } else if (action === 'import') {
+          const rule = await api.command(action);
+          if (rule) {
+            edit(rule);
+            props.notify('Imported as a draft. Review before saving.');
+          }
+        } else if (await api.command(action, selected.value)) props.notify('Saved command exported');
+      });
     }
     function useTemplate(event) {
       const template = templates.value.find(t => t.name === event.target.value);
@@ -105,7 +140,7 @@ window.Management = {
         defaults = result.defaults;
         stats.value = result.usage;
         if (editing) {
-          query.value = '';
+          clearFilters();
           if (list.value.length) edit(list.value[0]);
           else add();
         }
@@ -125,7 +160,7 @@ window.Management = {
         accept(result);
         props.notify('Saved ' + props.page);
         if (editing) {
-          query.value = '';
+          clearFilters();
           const current = all.value.find(r => r.id === selected.value) || list.value[0];
           if (current) edit(current); else add();
         }
@@ -163,13 +198,15 @@ window.Management = {
     });
     Vue.onUnmounted(() => clearInterval(refresh));
     return { health, services, openLogs, backups, schedule, latest, config, editing, readOnly, custom, list, base, selected, draft, aliases, blocked, busy, error, query,
-      usage, sessions, events, tokens, labels, notice, load, edit, add, templates, useTemplate, save, remove, files, reset, date, chart };
+      usage, sessions, events, tokens, labels, notice, load, edit, add, templates, useTemplate, save, remove, files, reset, date, chart,
+      collection, categories, category, state, audience, clearFilters, duplicate, commandAction, previews };
   },
   template: `
     <main class="room">
       <div class="room-row room-heading">
         <div><div class="room-kicker">{{ isCommand ? 'Commands' : 'Settings' }}</div><h2>{{page}}</h2></div>
         <button class="btn btn-ghost" :disabled="busy" @click="load">Reload</button>
+        <button v-if="custom" class="btn btn-ghost" :disabled="busy" @click="commandAction('import')">Import command</button>
         <button v-if="custom" class="btn btn-primary" :disabled="busy" @click="add">+ New command</button>
       </div>
       <p v-if="error" role="alert">{{error}}</p>
@@ -273,25 +310,52 @@ window.Management = {
               <option v-for="t in templates" :key="t.name" :value="t.name">{{t.label}}</option>
             </select>
           </label>
-          <input v-model="query" type="search" placeholder="Find command or alias" aria-label="Find command or alias">
+          <input v-model="query" type="search" placeholder="Search commands and text" aria-label="Find command or alias">
+          <select v-model="category" aria-label="Filter by category">
+            <option value="">All categories</option><option v-for="c in categories" :key="c">{{c}}</option>
+          </select>
+          <select v-model="state" aria-label="Filter by status">
+            <option value="">All statuses</option><option value="on">Enabled</option><option value="off">Disabled</option><option value="live">Live only</option>
+          </select>
+          <select v-model="audience" aria-label="Filter by audience">
+            <option value="">All audiences</option><option value="everyone">Everyone</option><option value="staff">Staff and editors</option><option value="broadcaster">Broadcaster only</option>
+          </select>
+          <div class="room-row command-count"><small>{{list.length}} of {{collection.length}} commands</small>
+            <button v-if="query || category || state || audience" class="btn btn-ghost" @click="clearFilters">Clear filters</button>
+          </div>
           <div class="room-list">
             <button v-for="r in list" :key="r.id" :disabled="busy" :class="{chosen:r.id===selected}" @click="edit(r)">
               <strong>!{{r.name}}</strong><small v-if="!r.enabled">Off</small>
               <small v-if="r.aliases.length">{{r.aliases.join(', ')}}</small>
             </button>
-            <p v-if="!list.length">{{query ? 'No matches' : 'No saved commands'}}</p>
+            <p v-if="!list.length">{{collection.length ? 'No matches' : 'No saved commands'}}</p>
           </div>
         </aside>
         <fieldset v-if="draft" :disabled="busy" class="panel room-card">
           <div class="room-row"><h3>{{draft.name ? '!' + draft.name : 'New command'}}</h3><label><input type="checkbox" v-model="draft.enabled"> Enabled</label></div>
-          <p v-if="base">{{base.description}} <strong v-if="base.devOnly">Developer restrictions apply.</strong></p>
+          <p v-if="base">{{base.category}} · {{base.description}} <strong v-if="base.devOnly">Developer restrictions apply.</strong></p>
           <div class="room-grid">
             <label>Command name<input v-model="draft.name" maxlength="40" placeholder="welcome"></label>
             <label>Aliases, comma separated<input v-model="aliases" placeholder="hello, hi"></label>
+            <label v-if="custom">Category<input v-model="draft.category" maxlength="32" list="room-categories" placeholder="Uncategorized"></label>
+            <datalist id="room-categories"><option v-for="c in categories" :key="c" :value="c"></option></datalist>
           </div>
           <template v-if="!base">
             <label>Chat response<textarea v-model="draft.response" rows="3" placeholder="Welcome {user} to {broadcaster}’s channel!"></textarea></label>
             <small>{user} · {broadcaster} · {target} · {game} · {uptime} · {count} · {randomViewer}</small>
+            <div v-for="(_,i) in draft.alternatives" :key="i" class="command-alternative">
+              <label>Response {{i+2}}<textarea v-model="draft.alternatives[i]" rows="2"></textarea></label>
+              <button class="btn btn-ghost" @click="draft.alternatives.splice(i,1)">Remove response {{i+2}}</button>
+            </div>
+            <p>One reply is picked at random per use. Each reply must fit on one line within 450 UTF-8 bytes.</p>
+            <div class="room-row">
+              <button class="btn btn-ghost" :disabled="draft.alternatives.length>=4" @click="draft.alternatives.push('')">+ Add response</button>
+              <button class="btn btn-ghost" :disabled="!draft.response" @click="commandAction('preview')">Preview replies</button>
+            </div>
+            <div v-if="previews.length" class="command-preview" role="status">
+              <strong>Local preview · Sample data only</strong>
+              <ol><li v-for="(reply,i) in previews" :key="i">{{reply || 'Empty response'}}</li></ol>
+            </div>
           </template>
           <div class="room-grid">
             <label>Who can use it<select v-model="draft.permission"><option v-if="base?.permission !== 'staff'" value="everyone">Everyone</option><option value="staff">Staff and editors</option><option value="broadcaster">Broadcaster only</option></select></label>
@@ -302,6 +366,8 @@ window.Management = {
           <small>Zero disables a cooldown. Built-in permission checks still apply.</small>
           <div class="room-row room-actions">
             <button class="btn btn-primary" @click="save()">Save command</button>
+            <button v-if="custom && draft.name" class="btn btn-ghost" @click="duplicate">Duplicate</button>
+            <button v-if="custom && config.rules.some(r=>r.id===selected)" class="btn btn-ghost" @click="commandAction('export')">Export saved version</button>
             <button v-if="base || config.rules.some(r=>r.id===selected)" class="btn btn-ghost" @click="remove">{{base ? 'Reset to defaults' : 'Delete command'}}</button>
           </div>
         </fieldset>
