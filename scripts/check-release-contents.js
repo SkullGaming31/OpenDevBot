@@ -11,6 +11,7 @@ for (const required of [
 	'/dist-electron/src/data/zones.json',
 	'/public/admin/quickButtons.js',
 	'/public/admin/management.js',
+	'/public/admin/viewers.js',
 	'/public/admin/management.css',
 	'/public/admin/dashboard.html',
 	'/public/admin/eventsubs.html',

@@ -1,11 +1,13 @@
 import createApp from '../src/util/createApp';
 import request from 'supertest';
+import { TokenModel } from '../src/database/models/tokenModel';
 
 jest.mock('../src/chat', () => ({ joinChannel: jest.fn().mockResolvedValue(undefined) }));
 
 // Mock TokenModel used by createApp
 jest.mock('../src/database/models/tokenModel', () => {
 	class TokenModel {
+		static find() { return { execSync: () => [] }; }
 		static async findOneAndUpdate() { return { scope: ['chat:read', 'chat:edit'] }; }
 	}
 	return { TokenModel };
@@ -45,6 +47,31 @@ describe('OAuth callback auto-join', () => {
 
 		const chatModule = await import('../src/chat');
 		expect(chatModule.joinChannel).toHaveBeenCalledWith('newuser');
+	});
+
+	it('rejects a second broadcaster before storing credentials or joining', async () => {
+		jest.spyOn(TokenModel, 'find').mockReturnValue({ execSync: () => [{ user_id: '321' }] } as never);
+		const save = jest.spyOn(TokenModel, 'findOneAndUpdate');
+		jest.spyOn(global, 'fetch')
+			.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'at' })))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: '123', login: 'newuser' }] })));
+		const app = createApp();
+		const authorization = await request(app).get('/api/v1/twitch');
+		const state = new URL(authorization.headers.location).searchParams.get('state');
+		await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc', state }).expect(409);
+		expect(save).not.toHaveBeenCalled();
+		expect((await import('../src/chat')).joinChannel).not.toHaveBeenCalled();
+	});
+
+	it('does not join the bot account on bot signup', async () => {
+		jest.spyOn(global, 'fetch')
+			.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'at' })))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: '659523613', login: 'bot' }] })));
+		const app = createApp();
+		const authorization = await request(app).get('/api/v1/twitch?type=bot');
+		const state = new URL(authorization.headers.location).searchParams.get('state');
+		await request(app).get('/api/v1/auth/twitch/callback').query({ code: 'abc', state }).expect(200);
+		expect((await import('../src/chat')).joinChannel).not.toHaveBeenCalled();
 	});
 
 	it('does not join a channel after signup when chat is disabled', async () => {

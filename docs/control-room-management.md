@@ -1,6 +1,20 @@
 # Control Room management
 
-Open the desktop dashboard. Changes apply to the bot across its configured channels. Each editor saves only when you click **Save command** or **Save changes**. Reload discards the current draft. If another window saves first, reload before editing again.
+Open the desktop dashboard for your broadcaster. Reload discards the current draft. If another window saves first, reload before editing again.
+
+## Twitch accounts
+
+Open **Settings → Twitch Accounts** and connect one broadcaster plus the bot. The dashboard's **Broadcaster chat** controls leave or rejoin that broadcaster's chat. Leaving pauses its EventSub subscriptions when enabled. Rejoining resumes them.
+
+Sign out the current broadcaster locally before connecting another. If an older installation has several broadcaster logins, automatic selection stops. Sign out the extra accounts locally and keep the intended broadcaster. Local sign-out removes saved credentials and leaves Twitch authorization and viewer records intact. **Revoke** also invalidates the account's Twitch authorization.
+
+## Viewers
+
+Open **Viewers** and search by username or Twitch ID. The list shows 25 profiles per page for the configured broadcaster. Older profiles associated with other channels stay in storage and are unavailable through this editor. If no broadcaster can be identified, check **Settings → Twitch Accounts**.
+
+Select a viewer to see watch time, inventory, wallet, bank and the latest 50 transaction or adjustment records for their Twitch ID. **Last seen live** records the latest saved live watch time. It stays blank on older records until watch time is updated. Balances use the Twitch ID. Standalone accounts are still available in **Economy**.
+
+For a wallet or bank adjustment, enter a signed whole number such as `100` to credit or `-100` to deduct. For inventory, add or remove one item at a time. Enter a reason, select **Review change** and confirm the old and new values. A changed balance or item count requires a reload. Each successful edit records its reason, time and before/after values in local transaction history. Restoring a backup leaves this history intact.
 
 ## Commands
 
@@ -52,7 +66,7 @@ Open **Settings → Connection Health** to see the current desktop session. The 
 
 ## Economy Rules
 
-Open **Settings → Economy Rules**, enter whole numbers and click **Save changes**. The rules apply to future rewards and wagers across configured channels. Saving leaves existing wallet and bank balances unchanged. The defaults below are the starting values. Your dashboard shows the current values.
+Open **Settings → Economy Rules**, enter whole numbers and click **Save changes**. The rules apply to future rewards and wagers in your channel. Saving leaves existing wallet and bank balances unchanged. The defaults below are the starting values. Your dashboard shows the current values.
 
 | Setting | Default | What it controls |
 | --- | ---: | --- |

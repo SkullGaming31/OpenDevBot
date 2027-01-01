@@ -875,11 +875,12 @@
 
   <script src="./quickButtons.js"></script>
   <script src="./management.js"></script>
+  <script src="./viewers.js"></script>
   <script>
     const { createApp, ref, reactive, computed, onMounted, onUnmounted } = Vue;
 
     createApp({
-      components: { QuickButtons: window.QuickButtons, Management: window.Management },
+      components: { QuickButtons: window.QuickButtons, Management: window.Management, ViewerManager: window.ViewerManager },
       setup() {
         // Falls back to demo data when not running inside the Electron shell,
         // so this page can also be opened directly for preview.
@@ -919,11 +920,12 @@
           settingsSection.value = section;
           closeSettings();
           if (entering && section === 'Monitor Filters') loadMonitorSettings();
+          if (section === 'Twitch Accounts') loadSignupAccounts();
         }
         const docsPage = ref('getting-started');
 
-        const channels = ref(['skullgaming31', 'opendevbot']);
-        const joinInput = ref('');
+        const channels = ref([]);
+        const conflicts = ref([]);
 
         // Twitch chat quick buttons
 
@@ -1090,6 +1092,7 @@
             const res = await window.adminApi.fetch('/api/v1/admin/twitch/accounts');
             if (res && res.error) throw new Error(res.error);
             userSignup.value = res.streamer || null;
+            conflicts.value = res.conflicts || [];
             botSignup.value = res.bot || null;
           } catch (e) {
             console.error('Failed to load Twitch signup accounts', e);
@@ -1099,8 +1102,8 @@
         const accountActionPending = ref('');
 
         // Sign out locally or revoke Twitch authorization, then refresh dependent account lists.
-        async function changeSignupAccount(type, revoke) {
-          const account = type === 'bot' ? botSignup.value : userSignup.value;
+        async function changeSignupAccount(type, revoke, saved) {
+          const account = saved || (type === 'bot' ? botSignup.value : userSignup.value);
           if (!hasBridge || !account?.userId || accountActionPending.value) return;
           const actionLabel = revoke ? 'revoke' : 'sign out';
           const confirmation = revoke
@@ -1138,13 +1141,12 @@
         }
 
         async function joinChannel() {
-          const name = joinInput.value.trim().toLowerCase();
+          const name = userSignup.value?.username?.trim().toLowerCase();
           if (!name) return;
-          if (!hasBridge) { channels.value.push(name); joinInput.value = ''; return; }
+          if (!hasBridge) return;
           const result = await window.adminApi.fetch('/api/v1/chat/join', { method: 'POST', body: JSON.stringify({ username: name }) });
           if (result?.error) throw new Error(result.error);
           if (result?.ok !== true) throw new Error('Chat server did not confirm joining the channel');
-          joinInput.value = '';
           await loadChannels();
           showToast(result.eventSubError
             ? `Joined #${name}, but EventSub could not resume: ${result.eventSubError}`
@@ -1783,7 +1785,7 @@
         });
 
         return {
-          userSignup, botSignup, activeView, docsPage, channels, joinInput, status, items, page, total, totalPages, queueTestSubmitting,
+          userSignup, botSignup, activeView, docsPage, channels, conflicts, changeSignupAccount, status, items, page, total, totalPages, queueTestSubmitting,
           settingsNav, settingsSections, settingsSection, selectSettings, closeSettings,
           commandsNav, commandSections, roomSections, roomPage, selectRoom,
           selected, toast, signUp, signOutAccount, revokeAccount, accountActionPending, joinChannel, partChannel, setStatus, toggleSelect,
@@ -1826,6 +1828,7 @@
               @click="selectRoom(section)">{{ section }}</button>
           </div>
         </details>
+        <button class="nav-item" :class="{ active: activeView === 'viewers' }" @click="activeView='viewers'">Viewers</button>
         <button class="nav-item" :class="{ active: activeView === 'economy' }" @click="(activeView='economy', loadEconomy(), loadEconomyCurrency())">Economy</button>
         <details class="settings-nav" ref="settingsNav" @keydown.esc.prevent="closeSettings">
           <summary class="nav-item" :class="{ active: activeView === 'settings' || (activeView === 'management' && roomSections.includes(roomPage)) }">Settings</summary>
@@ -1900,21 +1903,16 @@
         <div class="panel-head">
           <div>
             <div class="eyebrow">Presence</div>
-            <h2>Joined Channels</h2>
+            <h2>Broadcaster chat</h2>
           </div>
         </div>
         <div class="panel-body">
-          <div class="join-row">
-            <input v-model="joinInput" placeholder="channel name" @keyup.enter="joinChannel" />
-            <button class="btn btn-ghost" @click="joinChannel">Join</button>
+          <div v-if="userSignup" class="channel-row">
+            <span class="channel-name">#{{userSignup.username}}</span>
+            <button v-if="channels.length" class="btn btn-ghost" @click="partChannel(userSignup.username)">Leave chat</button>
+            <button v-else class="btn btn-ghost" @click="joinChannel().catch(e => showToast(e.message))">Join chat</button>
           </div>
-          <div v-if="channels.length" class="channel-list">
-            <div class="channel-row" v-for="c in channels" :key="c">
-              <span class="channel-name"><span class="dot" style="width:6px;height:6px;border-radius:50%;"></span>#{{ c }}</span>
-              <button class="icon-btn" @click="partChannel(c)">part</button>
-            </div>
-          </div>
-          <div v-else class="empty">No channels joined yet</div>
+          <p v-else class="empty">Connect one broadcaster in Settings → Twitch Accounts.</p>
         </div>
       </section>
       </div>
@@ -2142,6 +2140,11 @@
 
           </div>
           <div class="panel-body" v-else-if="settingsSection === 'Twitch Accounts'">
+                <p v-if="conflicts.length" role="alert">Multiple broadcaster accounts are saved. Sign out the extra accounts to leave one broadcaster.</p>
+                <div class="status-row" v-for="account in conflicts" :key="account.userId">
+                  <span>{{account.username}}</span>
+                  <button class="btn btn-ghost" :disabled="!!accountActionPending" @click="changeSignupAccount('streamer', false, account)">Sign out locally</button>
+                </div>
                 <div class="status-row">
                   <span class="label">Streamer</span>
                   <span class="value" style="display:flex;align-items:center;gap:10px">
@@ -2170,6 +2173,7 @@
     </main>
 
     <!-- Economy view -->
+    <viewer-manager v-if="activeView === 'viewers'" :confirm-action="showConfirmModal" :notify="showToast" />
     <main v-if="activeView === 'economy'">
       <div style="max-width:1180px;margin:0 auto;padding:26px 32px 40px;">
         <section class="panel" style="margin-bottom:18px">

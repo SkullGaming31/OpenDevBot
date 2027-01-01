@@ -70,7 +70,7 @@ describe('util/constants exports', () => {
 			await expect(constants.initializeConstants()).resolves.toBeUndefined();
 
 			expect(getChannelInfoById).toHaveBeenCalledWith('123');
-			expect(getChannelInfoById).toHaveBeenCalledTimes(4);
+			expect(getChannelInfoById).toHaveBeenCalledTimes(2);
 			expect(constants.broadcasterInfo.map(user => user.id)).toEqual(['123']);
 			expect(constants.broadcasterInfo[0]).toMatchObject({ name: 'streamer', displayName: 'Streamer Display' });
 			expect(constants.moderatorIDs.map(user => user.id)).toEqual(['123']);

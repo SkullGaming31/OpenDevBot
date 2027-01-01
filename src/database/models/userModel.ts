@@ -11,6 +11,7 @@ export interface IUser {
 	duelChallengeAccepted?: boolean;
 	inventory?: string[];
 	watchTime: number;
+	lastSeen?: number;
 }
 
 export const UserModel = createSqliteModel<IUser>('Users', {
