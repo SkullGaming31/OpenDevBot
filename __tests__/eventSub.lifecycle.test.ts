@@ -731,6 +731,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 
 		await handlers.onChannelPointsCustomRewardRedemptionAdd({
 			id: 'redemption-1',
+			redeemed_at: '2024-01-01T23:59:59Z',
 			user_id: 'viewer-1',
 			userDisplayName: 'PixelPilot',
 			reward: { title: 'Check In', cost: 500 },
@@ -743,6 +744,7 @@ describe('EventSub listener lifecycle and handlers', () => {
 			'PixelPilot',
 			'Check In',
 			150,
+			{ bonus: 0, capDays: 7, redeemedAt: '2024-01-01T23:59:59Z' },
 		);
 		expect(require('../src/services/balanceAdapter').creditWallet).not.toHaveBeenCalled();
 		expect(channelModel.findOne).not.toHaveBeenCalled();

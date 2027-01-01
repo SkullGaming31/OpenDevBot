@@ -15,7 +15,10 @@ window.Management = {
       if (resetDraft) schedule.value = { ...result.settings };
     }
     const editing = ['Built-in Commands', 'Custom Commands'].includes(props.page);
-    const readOnly = ['Connection Health', 'Session Analytics', 'Usage Statistics', 'Backup and Restore'].includes(props.page);
+    const economy = ref(null), periodDays = ref(7);
+    const activity = computed(() => economy.value?.periods.find(p => p.days === periodDays.value));
+    const categoryNames = { deposit: 'Deposits', withdraw: 'Withdrawals', transfer: 'Transfers', purchase: 'Purchases', reward: 'Rewards', other: 'Other' };
+    const readOnly = ['Economy Analytics', 'Connection Health', 'Session Analytics', 'Usage Statistics', 'Backup and Restore'].includes(props.page);
     const health = ref(null);
     const services = computed(() => {
       if (!health.value) return [];
@@ -39,7 +42,11 @@ window.Management = {
     const templates = ref([]);
     const events = { follow: 'Follow', subscription: 'Subscription', resub: 'Resubscription', gift: 'Gift subscriptions', raid: 'Incoming raid', bits: 'Bits' };
     const tokens = { subscription: '{tier}', resub: '{months}', gift: '{amount}', raid: '{viewers}', bits: '{bits}' };
-    const labels = { reward: 'Chatter reward per cycle', checkIn: 'Check In redemption reward', minBet: 'Minimum wager', maxBet: 'Maximum wager (0 for unlimited)', winPercent: 'Win chance (%)', multiplier: 'Gross payout multiplier' };
+    const labels = { reward: 'Chatter reward per cycle', minBet: 'Minimum wager', maxBet: 'Maximum wager (0 for unlimited)', winPercent: 'Win chance (%)', multiplier: 'Gross payout multiplier' };
+    const bonuses = { subscriberMultiplier: 'Subscriber', vipMultiplier: 'VIP', moderatorMultiplier: 'Moderator' };
+    function payout(factor) {
+      return Math.floor(config.value.economy.reward * Math.round(factor * 10) / 10).toLocaleString();
+    }
     let revision = 0, defaults;
     const all = computed(() => {
       const rules = config.value?.rules || [];
@@ -128,6 +135,10 @@ window.Management = {
           health.value = await api.roomFiles('health');
           return;
         }
+        if (props.page === 'Economy Analytics') {
+          economy.value = await api.fetch(endpoint + '/economy-analytics');
+          return;
+        }
         if (props.page === 'Session Analytics') {
           sessions.value = await api.roomFiles('sessions');
           return;
@@ -197,9 +208,9 @@ window.Management = {
       }, 10000);
     });
     Vue.onUnmounted(() => clearInterval(refresh));
-    return { health, services, openLogs, backups, schedule, latest, config, editing, readOnly, custom, list, base, selected, draft, aliases, blocked, busy, error, query,
+    return { economy, periodDays, activity, categoryNames, health, services, openLogs, backups, schedule, latest, config, editing, readOnly, custom, list, base, selected, draft, aliases, blocked, busy, error, query,
       usage, sessions, events, tokens, labels, notice, load, edit, add, templates, useTemplate, save, remove, files, reset, date, chart,
-      collection, categories, category, state, audience, clearFilters, duplicate, commandAction, previews };
+      collection, categories, category, state, audience, clearFilters, duplicate, commandAction, previews, bonuses, payout };
   },
   template: `
     <main class="room">
@@ -285,6 +296,40 @@ window.Management = {
         <p>Only restore trusted files while offline with no games in progress. Review the profile and account counts before replacing current data. A recovery copy is saved automatically.</p>
         <button class="btn btn-ghost" :disabled="busy" @click="files('restore')">Choose backup…</button>
       </section>
+      <template v-else-if="page === 'Economy Analytics' && economy">
+        <section class="panel room-card economy-summary">
+          <div class="room-row"><h3>Currency in circulation</h3><small>As of {{date(economy.at)}}</small></div>
+          <div class="economy-total">{{economy.total.toLocaleString()}} {{economy.currency}}</div>
+          <div v-if="economy.total > 0" class="economy-split" aria-hidden="true"><div :style="{width: 100 * economy.wallet / economy.total + '%'}"></div></div>
+          <div class="room-metrics">
+            <div>In wallets<strong>{{economy.wallet.toLocaleString()}}</strong></div>
+            <div>In banks<strong>{{economy.bank.toLocaleString()}}</strong></div>
+            <div>Funded accounts<strong>{{economy.funded.toLocaleString()}} / {{economy.accounts.toLocaleString()}}</strong></div>
+          </div>
+        </section>
+        <section class="panel room-card">
+          <div class="room-row">
+            <h3>Transaction log</h3>
+            <select aria-label="Transaction period" v-model.number="periodDays">
+              <option value="1">Last 24 hours</option><option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option><option value="0">All time</option>
+            </select>
+          </div>
+          <p v-if="!activity.entries">No transactions logged in this period.</p>
+          <template v-else>
+            <p>{{activity.entries.toLocaleString()}} log entries · Amounts in {{economy.currency}}</p>
+            <table class="economy-table">
+              <thead><tr><th>Type</th><th>Entries</th><th>Total amount</th><th>Average</th></tr></thead>
+              <tbody><tr v-for="group in activity.groups" :key="group.type">
+                <th scope="row">{{categoryNames[group.type]}}</th>
+                <td>{{group.count.toLocaleString()}}</td><td>{{group.amount.toLocaleString()}}</td>
+                <td>{{(group.amount / group.count).toLocaleString(undefined, { maximumFractionDigits: 2 })}}</td>
+              </tr></tbody>
+            </table>
+          </template>
+          <p>Transfers also create deposit and withdrawal entries. Some wallet changes have no log entry. Circulation uses current balances and stays the same when you change the period.</p>
+        </section>
+      </template>
       <template v-else-if="page === 'Session Analytics'">
         <p>Latest 20 desktop sessions · sampled once per minute. Memory totals can include shared pages.</p>
         <p v-if="!busy && !sessions.length">No session readings available yet.</p>
@@ -404,8 +449,34 @@ window.Management = {
           </div>
         </template>
         <template v-if="page === 'Economy Rules'">
-          <p>Set live chatter and Check In rewards and !gamble rules. Manage cooldowns under Commands. A multiplier of 2 returns twice the stake on a win.</p>
+          <p>Set live chatter and Check In rewards and !gamble rules. Manage general command cooldowns under Commands. A multiplier of 2 returns twice the stake on a win.</p>
           <div class="room-grid"><label v-for="(label,k) in labels" :key="k">{{label}}<input type="number" min="0" v-model.number="config.economy[k]"></label></div>
+          <hr><h3>Check In rewards</h3>
+          <div class="room-grid">
+            <label>Base reward<input type="number" min="1" max="1000000" v-model.number="config.economy.checkIn"></label>
+            <label>Bonus per extra day<input type="number" min="0" max="1000000" v-model.number="config.economy.checkInBonus"></label>
+            <label>Day bonus stops growing<input type="number" min="2" max="365" v-model.number="config.economy.checkInCapDays"></label>
+          </div>
+          <p>Each Twitch Check In pays the base reward. The first redemption each UTC day adds a bonus for consecutive days. Missing a day resets the streak. Set the bonus to 0 to disable it.</p>
+          <p v-if="config.economy.checkInBonus > 0">Maximum first redemption of the day: {{config.economy.checkIn + config.economy.checkInBonus * (config.economy.checkInCapDays - 1)}}</p>
+          <hr><h3>!beg rewards</h3>
+          <div class="room-grid">
+            <label>Hours between attempts<input type="number" min="1" max="168" v-model.number="config.economy.begHours"></label>
+            <label>Win chance (%)<input type="number" min="0" max="100" v-model.number="config.economy.begChance"></label>
+            <label>Minimum payout<input type="number" min="1" max="1000000" v-model.number="config.economy.begMin"></label>
+            <label>Maximum payout<input type="number" min="1" max="1000000" v-model.number="config.economy.begMax"></label>
+          </div>
+          <p>Every attempt starts this cooldown, win or lose. Set both payouts to the same value for a fixed reward.</p>
+          <hr><h3>Live chatter rewards</h3>
+          <div class="room-grid">
+            <label>Interval in seconds<input type="number" min="30" max="3600" step="30" v-model.number="config.economy.rewardSeconds"></label>
+            <label v-for="(name,key) in bonuses" :key="key">{{name}} multiplier
+              <input type="number" min="1" max="10" step="0.1" v-model.number="config.economy[key]">
+              <small>{{payout(config.economy[key])}} per cycle</small>
+            </label>
+          </div>
+          <p>Choose 30–3600 seconds in 30-second steps. Multipliers range from 1× to 10×. Only the highest eligible bonus applies. Fractional rewards round down.</p>
+          <p>Set a role to 1× to skip its Twitch lookup. If Twitch cannot verify a role, the viewer still receives the base reward or another verified bonus.</p>
         </template>
         <div class="room-row room-actions"><button class="btn btn-primary" @click="save()">Save changes</button>
         <button v-if="page !== 'Timers'" class="btn btn-ghost" @click="reset">Load defaults</button></div>

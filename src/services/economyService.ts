@@ -99,6 +99,7 @@ export async function grantChannelPointsWalletReward(
 	username: string,
 	rewardTitle: string,
 	amount: number,
+	checkIn?: { bonus: number; capDays: number; redeemedAt: string },
 ): Promise<boolean> {
 	assertPositiveAmount(amount);
 	if (!redemptionId.trim() || !userId.trim()) {
@@ -109,21 +110,28 @@ export async function grantChannelPointsWalletReward(
 		if (ChannelPointsRedemptionGrant.findOne({ redemptionId }).execSync()) return false;
 
 		const existing = BankAccount.findOne({ userId }).execSync();
-		if (existing) {
-			ensureBalanceObject(existing);
-			BankAccount.findOneAndUpdate(
-				{ userId },
-				{ $set: { balance: existing.balance } },
-				{ returnDocument: 'after' },
-			).execSync();
+		if (existing) ensureBalanceObject(existing);
+		// Only the first redemption of a newer UTC day advances the streak.
+		let progress: { checkInDay: number; checkInStreak: number } | undefined;
+		if (checkIn && checkIn.bonus > 0) {
+			const timestamp = Date.parse(checkIn.redeemedAt);
+			const now = Date.now();
+			const day = Math.floor((Number.isFinite(timestamp) && timestamp >= 0 ? Math.min(timestamp, now) : now) / 86400000);
+			if (existing?.checkInDay === undefined || day > existing.checkInDay) {
+				const streak = existing?.checkInDay === day - 1 ? (existing.checkInStreak ?? 0) + 1 : 1;
+				progress = { checkInDay: day, checkInStreak: streak };
+				amount += (Math.min(streak, checkIn.capDays) - 1) * checkIn.bonus;
+			}
 		}
+		const balance = existing?.balance ?? { bank: 0, wallet: 0 };
+		const wallet = balance.wallet + amount;
+		if (!Number.isSafeInteger(wallet)) throw new EconomyError('Invalid reward balance');
 
 		const account = BankAccount.findOneAndUpdate(
 			{ userId },
 			{
-				$inc: { 'balance.wallet': amount },
-				$setOnInsert: { userId, username, balance: { bank: 0, wallet: 0 } },
-				$set: { updatedAt: new Date() },
+				$setOnInsert: { userId, username },
+				$set: { balance: { ...balance, wallet }, ...progress, updatedAt: new Date() },
 			},
 			{ upsert: true, returnDocument: 'after' },
 		).execSync();
@@ -134,7 +142,7 @@ export async function grantChannelPointsWalletReward(
 			type: 'reward',
 			to: userId,
 			amount,
-			meta: { source: 'twitch_channel_points', redemptionId, rewardTitle },
+			meta: { source: 'twitch_channel_points', redemptionId, rewardTitle, ...progress },
 		});
 		return true;
 	});

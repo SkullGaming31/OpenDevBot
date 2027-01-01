@@ -142,16 +142,17 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 
 	periodicChatterCreditTimerStarted = true;
 
-	const intervalDuration = process.env.ENVIRONMENT === 'dev' || process.env.ENVIRONMENT === 'debug'
-		? 30 * 1000
-		: 60 * 1000;
-
+	let elapsed = 0;
 	let running = false;
 	const creditCycle = async () => {
 		if (running) return;
 		running = true;
 		try {
-			const reward = readSettings().config.economy.reward;
+			const economy = readSettings().config.economy;
+			elapsed += 30;
+			if (elapsed < economy.rewardSeconds) return;
+			elapsed = 0;
+			const { reward } = economy;
 			const broadcasterUserId = broadcasterInfo[0]?.id;
 			if (!reward || !broadcasterUserId) return;
 			// Check live status first
@@ -170,14 +171,33 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 			let after: string | undefined;
 			const seen = new Set<string>();
 			const cursors = new Set<string>();
+			const unavailable = new Set<string>();
 			/* eslint-disable no-constant-condition */
 			while (true) {
 				const resp = await userApiClient.chat.getChatters(broadcasterUserId, { after, limit: 100 });
 				if (broadcasterInfo[0]?.id !== broadcasterUserId) return;
 				const chatters = resp?.data || [];
+				const ids = [...new Set(chatters.map(c => c.userId).filter(id => id && !seen.has(id)))];
+				const amounts = new Map<string, number>();
+				if (ids.length) {
+					await Promise.all((['subscriber', 'vip', 'moderator'] as const).map(async role => {
+						const factor = economy[`${role}Multiplier`];
+						if (factor === 1 || unavailable.has(role)) return;
+						try {
+							const members = await userApiClient.getChatterRoleIds(role, broadcasterUserId, ids);
+							const amount = Math.floor(reward * Math.round(factor * 10) / 10);
+							for (const id of members) amounts.set(id, Math.max(amounts.get(id) ?? reward, amount));
+						} catch (error) {
+							unavailable.add(role);
+							logger.warn(`Skipping ${role} bonus this cycle after Twitch lookup failure`, error);
+						}
+					}));
+				}
+				if (broadcasterInfo[0]?.id !== broadcasterUserId || periodicChatterCreditIntervalId !== timer) return;
 				for (const chatter of chatters) {
-					if (seen.has(chatter.userId)) continue;
+					if (!chatter.userId || seen.has(chatter.userId)) continue;
 					seen.add(chatter.userId);
+					const amount = amounts.get(chatter.userId) ?? reward;
 					try {
 						const knownBots = await knownBotsModel.findOne<Bots>({ username: chatter.userName });
 						const isBot = knownBots && chatter.userName.toLowerCase() === knownBots.username.toLowerCase();
@@ -186,11 +206,11 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 							const channelId = broadcasterUserId;
 							const existingUser = await UserModel.findOne({ id: chatter.userId, channelId });
 							if (existingUser) {
-								await creditWallet(chatter.userId, reward, existingUser.username, channelId);
+								await creditWallet(chatter.userId, amount, existingUser.username, channelId);
 							} else {
 								try {
 									await UserModel.create({ id: chatter.userId, username: chatter.userName, channelId, roles: 'User' });
-									await creditWallet(chatter.userId, reward, chatter.userName, channelId);
+									await creditWallet(chatter.userId, amount, chatter.userName, channelId);
 								} catch (e) {
 									if (e instanceof Error && e.message.includes('E11000')) {
 										logger.warn(`Duplicate user insert race for ${chatter.userName}`);
@@ -216,7 +236,9 @@ async function startPeriodicChatterCreditTimer(userApiClient: Awaited<ReturnType
 		}
 	};
 
-	periodicChatterCreditIntervalId = setInterval(() => void creditCycle(), intervalDuration);
+	// Read settings on each half-minute boundary without restarting chat or replaying missed cycles.
+	const timer = setInterval(() => void creditCycle(), 30000);
+	periodicChatterCreditIntervalId = timer;
 }
 
 /**

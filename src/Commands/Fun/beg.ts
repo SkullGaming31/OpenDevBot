@@ -1,66 +1,54 @@
 import type { ChatMessage } from '../../twitch/types';
 import { randomInt } from 'crypto';
 import { getChatClient } from '../../chat';
+import { readSettings } from '../../services/controlRoom';
 import balanceAdapter from '../../services/balanceAdapter';
 import { getEconomyCurrencyName } from '../../services/economyCurrency';
 import { Command } from '../../interfaces/Command';
+import { withSqliteTransaction } from '../../database/sqliteConnection';
 import { UserModel } from '../../database/models/userModel';
 
 const beg: Command = {
 	name: 'beg',
-	description: 'Beg to get some free currency (12 hour cooldown)',
+	description: 'Try for a random wallet reward. Every attempt starts your cooldown.',
 	usage: '!beg',
-	/**
-	 * Execute the !beg command. This command allows users to beg for free coins every 12 hours.
-	 * The command will check if the user has already begged in the last 12 hours and if the stream is currently live.
-	 * If the user has not begged in the last 12 hours and the stream is live, the command will randomly decide
-	 * if the user is successful in their beg. If the user is successful, they will receive a random amount of coins
-	 * between 1 and 100. If the user is not successful, they will receive a random response from a list of failed responses.
-	 * If the user has already begged in the last 12 hours, the command will respond with a cooldown message.
-	 * @param channel - The channel where the command was triggered
-	 * @param user - The user who triggered the command
-	 * @param args - The arguments passed to the command
-	 * @param text - The text that the user typed in to trigger the command
-	 * @param msg - The message object from TwitchIO
-	 */
 	execute: async (channel: string, user: string, args: string[], text: string, msg: ChatMessage) => {
 		void args; void text; void msg;
 		const chatClient = await getChatClient();
 		const username = user.toLowerCase();
-		const userDoc = await UserModel.findOne({ username });
 		const channelId = msg.channelId;
-		const currentTime = new Date();
-		const lastBegTime = userDoc?.lastBegTime || new Date(0);
-		const timeSinceLastBeg = Math.floor((currentTime.getTime() - lastBegTime.getTime()) / 1000);
-		const begCooldownSeconds = 12 * 60 * 60; // 12 hours in seconds
-		// Note: previously this command required the stream to be live. Remove that requirement
-		// so users can beg while stream is offline. If you want to restore the old behavior,
-		// check an env flag like BEG_REQUIRE_LIVE and skip when set.
+		const id = msg.userInfo?.userId;
+		const { begHours, begChance, begMin, begMax } = readSettings().config.economy;
+		const begCooldownSeconds = begHours * 3600;
 
-		if (timeSinceLastBeg < begCooldownSeconds) {
-			const remainingCooldown = begCooldownSeconds - timeSinceLastBeg;
+		// Reserve the attempt before rolling so overlapping messages cannot both play.
+		const remainingCooldown = withSqliteTransaction(() => {
+			const now = new Date();
+			const viewer = (id && UserModel.findOne({ id }).execSync()) || UserModel.findOne({ username }).execSync();
+			const sameViewer = !viewer?.id || !id || viewer.id === id;
+			if (sameViewer && viewer?.lastBegTime) {
+				const elapsed = Math.floor((now.getTime() - viewer.lastBegTime.getTime()) / 1000);
+				if (elapsed < begCooldownSeconds) return begCooldownSeconds - elapsed;
+			}
+			const filter = viewer && sameViewer ? { _id: viewer._id } : id ? { id } : { username };
+			UserModel.updateOne(filter, { $set: { ...(id ? { id } : {}), username, channelId, lastBegTime: now } }, { upsert: true }).execSync();
+			return 0;
+		});
+		if (remainingCooldown) {
 			const remainingHours = Math.floor(remainingCooldown / 3600);
 			const remainingMinutes = Math.floor((remainingCooldown % 3600) / 60);
 			const remainingSeconds = remainingCooldown % 60;
 			return chatClient.say(channel, `@${user}, you must wait ${remainingHours}h ${remainingMinutes}m ${remainingSeconds}s before begging again.`);
 		}
 
-		const successChance = 0.30; // Adjust as needed
-		if (randomInt(1, 101) <= successChance * 100) {
+		if (randomInt(1, 101) <= begChance) {
 			const currencyName = await getEconomyCurrencyName();
 			// Successful beg
-			const amount = randomInt(1, 101);
+			const amount = randomInt(begMin, begMax + 1);
 			// Put winnings into the wallet (legacy UserModel.balance) via adapter
 			const userKey = typeof msg.userInfo?.userId === 'string' ? msg.userInfo.userId : undefined;
 			const usernameArg = (typeof msg.userInfo?.userName === 'string' ? msg.userInfo.userName : undefined) as string | undefined;
 			await balanceAdapter.creditWallet(userKey ?? usernameArg, amount, usernameArg, channelId);
-			// update lastBegTime on the UserModel (best-effort)
-			const { UserModel } = await import('../../database/models/userModel');
-			if (msg.userInfo?.userId) {
-				await UserModel.updateOne({ id: msg.userInfo.userId }, { $set: { lastBegTime: new Date(), username } }, { upsert: true });
-			} else {
-				await UserModel.updateOne({ username, channelId }, { $set: { lastBegTime: new Date() } }, { upsert: true });
-			}
 			const successResponses = [
 				`@${user}, your pitiful pleas tug at my heartstrings. Here's ${amount} ${currencyName}!`,
 				`@${user}, seems like you're down on your luck. Here's ${amount} ${currencyName} to get by.`,
@@ -78,17 +66,17 @@ const beg: Command = {
 		} else {
 			// Failed beg
 			const failedResponses = [
-				`@${user}, I'm not feeling generous today. Try begging again later.`,
+				`@${user}, I'm not feeling generous today.`,
 				`@${user}, it seems your begging skills need some work. Perhaps practice in the mirror?`,
 				`@${user}, maybe consider getting a job instead of begging? Just a thought.`,
 				`@${user}, I'm not made of money! Try your luck elsewhere.`,
 				`@${user}, begging is a tough profession.Perhaps consider a different career path ?`,
 				`@${user}, your begging skills need some work.Maybe practice in the mirror before trying again ?`,
-				`@${user}, seems like you've used up all your good begging luck today. Try again later!`,
+				`@${user}, seems like you've used up all your good begging luck today.`,
 				`@${user}, I appreciate the effort, but I'm going to have to say no this time. Maybe try offering a service instead of begging?`
 			];
 			const randomFailedResponse = failedResponses[randomInt(0, failedResponses.length)];
-			await chatClient.say(channel, randomFailedResponse);
+			await chatClient.say(channel, `${randomFailedResponse} Try again in ${begHours}h.`);
 		}
 	}
 };

@@ -64,3 +64,11 @@ main.room { display: block; max-width: 1100px; }
 .room .command-preview ol { margin-bottom: 0; line-height: 1.6; padding-left: 22px; }
 .room .command-alternative { margin-top: 14px; }
 .room .command-alternative button { margin-top: 6px; }
+
+.economy-total { font: 600 clamp(22px, 4vw, 34px) var(--mono); margin: 20px 0 14px; overflow-wrap: anywhere; }
+.economy-split { background: var(--ok); height: 10px; border-radius: 6px; overflow: hidden; }
+.economy-split > div { height: 100%; background: var(--accent); }
+.economy-summary .room-metrics { margin-bottom: 0; overflow-wrap: anywhere; }
+.economy-summary .room-metrics > div:first-child { color: var(--accent); }
+.economy-summary .room-metrics > div:nth-child(2) { color: var(--ok); }
+.room .economy-table :is(th,td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }

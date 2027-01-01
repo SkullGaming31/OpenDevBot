@@ -113,6 +113,15 @@ export default function createApp(options: { publicDir?: string; localAdminToken
 		next();
 	}
 
+	app.get('/api/v1/admin/control-room/economy-analytics', requireAdmin, async (_req, res) => {
+		try {
+			const { economyAnalytics } = await import('../services/economyAnalytics');
+			res.set('Cache-Control', 'no-store').json(await economyAnalytics());
+		} catch (error) {
+			logger.error('Cannot load economy analytics', error);
+			res.status(500).json({ error: 'Cannot load economy analytics.' });
+		}
+	});
 	app.get('/api/v1/admin/control-room', requireAdmin, async (_req, res) => {
 		try {
 			const builtins = await (await import('../chat')).ensureCommandCatalog();

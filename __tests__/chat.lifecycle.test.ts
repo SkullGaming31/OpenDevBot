@@ -225,6 +225,36 @@ describe('chat lifecycle and message handling', () => {
 		expect(chatClient.say).not.toHaveBeenCalled();
 	});
 
+	test('reward intervals update without restarting, roles do not stack and failed lookups preserve base pay', async () => {
+		const room = await import('../src/services/controlRoom');
+		const config = room.defaults();
+		Object.assign(config.economy, { rewardSeconds: 90, reward: 101, subscriberMultiplier: 1.5, vipMultiplier: 2, moderatorMultiplier: 3 });
+		const settings = jest.spyOn(room, 'readSettings').mockReturnValue({ revision: 1, config });
+		try {
+			const { initializeChat } = await import('../src/chat');
+			const { creditWallet } = await import('../src/services/balanceAdapter');
+			userApiClient.streams.getStreamByUserId.mockResolvedValue({ id: 'stream' });
+			userApiClient.chat.getChatters.mockResolvedValue({ data: ['11', '12', '13', '11'].map(userId => ({ userId, userName: 'viewer' + userId })) });
+			userApiClient.getChatterRoleIds = jest.fn(async (role: string) => {
+				if (role === 'moderator') throw new Error('missing scope');
+				return role === 'subscriber' ? ['11', '12'] : ['11'];
+			});
+			await initializeChat();
+			await jest.advanceTimersByTimeAsync(89999);
+			expect(creditWallet).not.toHaveBeenCalled();
+			await jest.advanceTimersByTimeAsync(1);
+			expect((creditWallet as jest.Mock).mock.calls.map(c => c.slice(0, 2))).toEqual([['11', 202], ['12', 151], ['13', 101]]);
+			expect(userApiClient.getChatterRoleIds).toHaveBeenCalledTimes(3);
+			Object.assign(config.economy, { rewardSeconds: 30, subscriberMultiplier: 1, moderatorMultiplier: 1, vipMultiplier: 1 });
+			await jest.advanceTimersByTimeAsync(30000);
+			expect(creditWallet).toHaveBeenCalledTimes(6);
+			expect(userApiClient.getChatterRoleIds).toHaveBeenCalledTimes(3);
+			config.economy.reward = 0;
+			await jest.advanceTimersByTimeAsync(30000);
+			expect(creditWallet).toHaveBeenCalledTimes(6);
+		} finally { settings.mockRestore(); }
+	});
+
 	test("known bot exclusions and normal chatter credit", async () => {
 		usernames = [];
 		const { initializeChat } = await import("../src/chat");
